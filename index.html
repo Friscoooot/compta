@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compta — Mes finances</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>€</text></svg>">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============ ÉCRAN DE CONNEXION ============ -->
+<section id="auth" class="auth">
+  <div class="auth-card">
+    <div class="logo">€</div>
+    <h1>Compta</h1>
+    <p class="muted" id="auth-sub">Connectez-vous à votre espace.</p>
+    <form id="auth-form" autocomplete="on">
+      <label>Identifiant<input id="auth-user" required autocomplete="username"></label>
+      <label>Mot de passe<input id="auth-pass" type="password" required minlength="6" autocomplete="current-password"></label>
+      <label id="auth-pass2-wrap" class="hidden">Confirmer le mot de passe<input id="auth-pass2" type="password" minlength="6" autocomplete="new-password"></label>
+      <p id="auth-error" class="error"></p>
+      <button class="btn primary" id="auth-submit">Se connecter</button>
+    </form>
+    <button class="link" id="auth-toggle">Créer un compte</button>
+    <p class="tiny muted">Vos données sont chiffrées (AES‑256) avec votre mot de passe et ne quittent jamais votre navigateur. Sans le mot de passe, elles sont illisibles.</p>
+  </div>
+</section>
+
+<!-- ============ APPLICATION ============ -->
+<div id="app" class="hidden">
+  <header class="topbar">
+    <div class="brand"><span class="logo sm">€</span> Compta</div>
+    <nav id="tabs">
+      <button data-tab="dashboard" class="active">Tableau de bord</button>
+      <button data-tab="accounts">Comptes</button>
+      <button data-tab="transactions">Opérations</button>
+      <button data-tab="subscriptions">Abonnements</button>
+      <button data-tab="settings">Réglages</button>
+    </nav>
+    <div class="user"><span id="who"></span><button class="btn ghost sm" id="logout">Déconnexion</button></div>
+  </header>
+
+  <main>
+    <!-- Tableau de bord -->
+    <section data-view="dashboard">
+      <div class="kpis">
+        <div class="kpi"><span>Solde total</span><strong id="k-total"></strong></div>
+        <div class="kpi"><span>Revenus (ce mois)</span><strong id="k-in" class="pos"></strong></div>
+        <div class="kpi"><span>Dépenses (ce mois)</span><strong id="k-out" class="neg"></strong></div>
+        <div class="kpi"><span>Abonnements / mois</span><strong id="k-subs"></strong></div>
+      </div>
+      <div class="grid2">
+        <div class="card wide">
+          <div class="card-h"><h2>Gains et pertes</h2>
+            <select id="chart-range"><option value="6">6 mois</option><option value="12" selected>12 mois</option><option value="24">24 mois</option></select>
+          </div>
+          <div class="chart-box"><canvas id="chart-flow"></canvas></div>
+        </div>
+        <div class="card">
+          <div class="card-h"><h2>Évolution du solde</h2></div>
+          <div class="chart-box"><canvas id="chart-balance"></canvas></div>
+        </div>
+        <div class="card">
+          <div class="card-h"><h2>Dépenses par catégorie (ce mois)</h2></div>
+          <div class="chart-box"><canvas id="chart-cat"></canvas></div>
+        </div>
+        <div class="card">
+          <div class="card-h"><h2>Mes comptes</h2></div>
+          <ul id="dash-accounts" class="list"></ul>
+        </div>
+        <div class="card">
+          <div class="card-h"><h2>Prochains prélèvements</h2></div>
+          <ul id="dash-subs" class="list"></ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Comptes -->
+    <section data-view="accounts" class="hidden">
+      <div class="card">
+        <div class="card-h"><h2>Comptes</h2><button class="btn primary" data-new="account">+ Nouveau compte</button></div>
+        <table><thead><tr><th>Nom</th><th>Type</th><th class="r">Solde initial</th><th class="r">Solde actuel</th><th></th></tr></thead><tbody id="t-accounts"></tbody></table>
+      </div>
+    </section>
+
+    <!-- Opérations -->
+    <section data-view="transactions" class="hidden">
+      <div class="card">
+        <div class="card-h"><h2>Opérations</h2>
+          <div class="filters">
+            <input id="f-search" placeholder="Rechercher…">
+            <select id="f-account"></select>
+            <select id="f-type"><option value="">Tout</option><option value="income">Revenus</option><option value="expense">Dépenses</option></select>
+            <input id="f-month" type="month">
+            <button class="btn primary" data-new="transaction">+ Opération</button>
+          </div>
+        </div>
+        <table><thead><tr><th>Date</th><th>Libellé</th><th>Catégorie</th><th>Compte</th><th class="r">Montant</th><th></th></tr></thead><tbody id="t-transactions"></tbody></table>
+        <p id="tx-empty" class="muted center hidden">Aucune opération.</p>
+      </div>
+    </section>
+
+    <!-- Abonnements -->
+    <section data-view="subscriptions" class="hidden">
+      <div class="card">
+        <div class="card-h"><h2>Abonnements</h2><button class="btn primary" data-new="subscription">+ Abonnement</button></div>
+        <table><thead><tr><th>Actif</th><th>Nom</th><th>Catégorie</th><th>Fréquence</th><th>Prochain</th><th class="r">Montant</th><th class="r">≈ / mois</th><th></th></tr></thead><tbody id="t-subs"></tbody></table>
+        <p class="muted tiny">Le bouton « Enregistrer » d'un abonnement crée l'opération de dépense correspondante et avance la date du prochain prélèvement.</p>
+      </div>
+    </section>
+
+    <!-- Réglages -->
+    <section data-view="settings" class="hidden">
+      <div class="grid2">
+        <div class="card">
+          <h2>Catégories</h2>
+          <p class="muted tiny">Séparées par des virgules.</p>
+          <label>Dépenses<textarea id="s-cat-exp" rows="3"></textarea></label>
+          <label>Revenus<textarea id="s-cat-inc" rows="2"></textarea></label>
+          <label>Devise<select id="s-currency"><option>EUR</option><option>USD</option><option>GBP</option><option>CHF</option><option>CAD</option><option>MAD</option><option>XOF</option></select></label>
+          <button class="btn primary" id="s-save">Enregistrer</button>
+        </div>
+        <div class="card">
+          <h2>Sauvegarde</h2>
+          <p class="muted tiny">Les données sont stockées dans ce navigateur. Exportez un fichier chiffré pour les sauvegarder ou les transférer vers un autre appareil (même identifiant et mot de passe).</p>
+          <div class="row"><button class="btn" id="s-export">Exporter (chiffré)</button><label class="btn">Importer<input type="file" id="s-import" accept=".json" hidden></label></div>
+          <h2 class="mt">Mot de passe</h2>
+          <label>Nouveau mot de passe<input type="password" id="s-newpass" minlength="6" autocomplete="new-password"></label>
+          <button class="btn" id="s-changepass">Changer le mot de passe</button>
+          <h2 class="mt">Zone sensible</h2>
+          <div class="row"><button class="btn" id="s-demo">Charger des données d'exemple</button><button class="btn danger" id="s-wipe">Tout effacer</button></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- ============ MODALE ============ -->
+<dialog id="modal">
+  <form id="modal-form" method="dialog">
+    <h2 id="modal-title"></h2>
+    <div id="modal-body"></div>
+    <div class="row end"><button class="btn ghost" value="cancel" formnovalidate>Annuler</button><button class="btn primary" value="ok" id="modal-ok">Enregistrer</button></div>
+  </form>
+</dialog>
+<div id="toast"></div>
+
+<script src="crypto.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
