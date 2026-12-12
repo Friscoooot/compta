@@ -1,21 +1,25 @@
-// Synchronisation en ligne (Supabase) + chiffrement de bout en bout.
-// - Connexion : Supabase Auth (email + mot de passe).
-// - Données : chiffrées dans le navigateur (AES-256-GCM, clé dérivée du mot de passe par PBKDF2)
-//   puis stockées dans la table `vaults`. Supabase ne voit jamais les données en clair.
+// =====================================================================
+// Synchronisation (Supabase) + chiffrement de bout en bout
+// - Espace perso : table `vaults`, chiffré avec une clé dérivée du mot de passe.
+// - Espaces partagés : table `spaces`, chiffrés avec une clé dérivée du « code secret » de l'espace.
+//   Seuls les membres (table `space_members`, RLS) peuvent lire la ligne ; le serveur ne voit que du chiffré.
+// - Écritures optimistes (colonne `rev`) + fusion élément par élément en cas de modifications simultanées.
+// =====================================================================
 const SUPABASE_URL = 'https://tzubjxfswhqnlswvxwke.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_3y1Qswwa1LHkWDx5wW5J8A_hUpefyWh'; // clé publique « publishable » : prévue pour être dans le navigateur
+const SUPABASE_KEY = 'sb_publishable_3y1Qswwa1LHkWDx5wW5J8A_hUpefyWh'; // clé publique, prévue pour le navigateur
 
-const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false } });
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false, detectSessionInUrl: false } });
 
 const Vault = (() => {
-  const enc = new TextEncoder(), dec = new TextDecoder();
-  const ITER = 250000;
+  const enc = new TextEncoder(), dec = new TextDecoder(), ITER = 250000;
   const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
   const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const clone = o => JSON.parse(JSON.stringify(o));
+  const randSalt = () => b64(crypto.getRandomValues(new Uint8Array(16)));
 
-  async function deriveKey(password, salt) {
-    const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
-    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: ITER, hash: 'SHA-256' },
+  async function deriveKey(secret, saltB64) {
+    const base = await crypto.subtle.importKey('raw', enc.encode(secret), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: unb64(saltB64), iterations: ITER, hash: 'SHA-256' },
       base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   }
   async function encrypt(key, obj) {
@@ -28,72 +32,142 @@ const Vault = (() => {
     return JSON.parse(dec.decode(pt));
   }
   const frErr = m => /invalid login/i.test(m) ? 'Email ou mot de passe incorrect.'
-    : /not confirmed/i.test(m) ? "Email pas encore confirmé : cliquez sur le lien reçu par email."
-    : /already registered|already exists/i.test(m) ? 'Un compte existe déjà avec cet email.'
-    : /password/i.test(m) && /least|short|weak/i.test(m) ? 'Mot de passe trop faible (6 caractères minimum).'
-    : /signups? not allowed|disabled/i.test(m) ? 'Les inscriptions sont fermées.'
+    : /not confirmed/i.test(m) ? 'Email pas encore confirmé.'
+    : /should be different/i.test(m) ? "Le nouveau mot de passe doit être différent de l'ancien."
+    : /password/i.test(m) && /least|short|weak|character/i.test(m) ? 'Mot de passe trop faible.'
+    : /rate limit/i.test(m) ? 'Trop de tentatives, réessayez dans quelques minutes.'
     : m;
+  const fail = (error, prefix = '') => { if (error) throw new Error(prefix + frErr(error.message)); };
 
-  async function fetchRow(uid) {
-    const { data, error } = await sb.from('vaults').select('vault, updated_at').eq('user_id', uid).maybeSingle();
-    if (error) throw new Error('Erreur serveur : ' + error.message);
+  /* ---------- Fusion à trois voies (base = dernière version synchronisée) ---------- */
+  const isIdList = a => Array.isArray(a) && a.length > 0 && a.every(x => x && typeof x === 'object' && 'id' in x);
+  function merge3(base, local, server) {
+    base = base || {};
+    const out = {};
+    for (const k of new Set([...Object.keys(local || {}), ...Object.keys(server || {})])) {
+      const b = base[k], l = local?.[k], s = server?.[k];
+      const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+      if ((isIdList(l) || isIdList(s) || isIdList(b)) && (Array.isArray(l) || l === undefined) && (Array.isArray(s) || s === undefined)) {
+        const bm = new Map((b || []).map(x => [x.id, x])), lm = new Map((l || []).map(x => [x.id, x]));
+        const res = (s || []).filter(x => !(bm.has(x.id) && !lm.has(x.id)) || !same(bm.get(x.id), x)) // supprimé localement (sauf si modifié côté serveur)
+          .map(x => lm.has(x.id) && !same(bm.get(x.id), lm.get(x.id)) ? lm.get(x.id) : x);
+        const ids = new Set(res.map(x => x.id));
+        (l || []).forEach(x => { if (!ids.has(x.id) && (!bm.has(x.id) || !same(bm.get(x.id), x))) res.push(x); });
+        out[k] = res;
+      } else out[k] = same(l, b) ? s : l;
+      if (out[k] === undefined) delete out[k];
+    }
+    return out;
+  }
+
+  /* ---------- Stockage générique (une ligne chiffrée) ---------- */
+  // store = { table, idCol, id, key, salt, rev, base, exists }
+  async function fetchRow(store) {
+    const { data, error } = await sb.from(store.table).select('vault, rev').eq(store.idCol, store.id).maybeSingle();
+    fail(error, 'Erreur serveur : ');
     return data;
   }
-  async function writeRow(session, data) {
-    const rec = { v: 2, user: session.user, salt: session.salt, box: await encrypt(session.key, data) };
-    const { data: row, error } = await sb.from('vaults')
-      .upsert({ user_id: session.uid, vault: rec, updated_at: new Date().toISOString() })
-      .select('updated_at').single();
-    if (error) throw new Error('Synchronisation impossible : ' + error.message);
-    session.updatedAt = row.updated_at;
-    return rec;
+  async function save(store, data) {
+    let snapshot = clone(data), merged = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const vault = { v: 3, salt: store.salt, box: await encrypt(store.key, snapshot) };
+      if (!store.exists) {
+        const { error } = await sb.from(store.table).insert({ [store.idCol]: store.id, vault, rev: 1 });
+        if (!error) { store.exists = true; store.rev = 1; store.base = clone(snapshot); return { merged }; }
+        if (error.code !== '23505') fail(error, 'Synchronisation impossible : ');
+        store.exists = true; // la ligne existe déjà : on passe par la fusion
+      } else {
+        const { data: rows, error } = await sb.from(store.table).update({ vault, rev: store.rev + 1 }).eq(store.idCol, store.id).eq('rev', store.rev).select('rev');
+        fail(error, 'Synchronisation impossible : ');
+        if (rows && rows.length) { store.rev = rows[0].rev; store.base = clone(snapshot); return { merged }; }
+      }
+      // Conflit : quelqu'un a modifié entre-temps → on fusionne et on réessaie
+      const row = await fetchRow(store);
+      if (!row) { store.exists = false; continue; }
+      const server = await decrypt(store.key, row.vault.box);
+      snapshot = merge3(store.base, snapshot, server);
+      store.rev = row.rev; store.base = clone(server); merged = snapshot;
+    }
+    throw new Error('Synchronisation impossible (trop de modifications simultanées), réessayez.');
   }
-  async function newSession(user, uid, password) {
-    const salt = crypto.getRandomValues(new Uint8Array(16));
-    return { user, uid, salt: b64(salt), key: await deriveKey(password, salt) };
+  async function pull(store) {
+    const row = await fetchRow(store);
+    if (!row || row.rev === store.rev) return null;
+    const data = await decrypt(store.key, row.vault.box);
+    store.rev = row.rev; store.base = clone(data);
+    return data;
+  }
+
+  /* ---------- Espace personnel ---------- */
+  async function openPersonal(uid, password, emptyData) {
+    const store = { table: 'vaults', idCol: 'user_id', id: uid, rev: 0, exists: false };
+    const row = await fetchRow(store);
+    if (!row) {
+      store.salt = randSalt(); store.key = await deriveKey(password, store.salt);
+      const d = emptyData(); await save(store, d); return { store, data: d };
+    }
+    store.salt = row.vault.salt; store.key = await deriveKey(password, store.salt); store.rev = row.rev; store.exists = true;
+    try { const d = await decrypt(store.key, row.vault.box); store.base = clone(d); return { store, data: d }; }
+    catch { const e = new Error('Vos données personnelles ont été chiffrées avec un autre mot de passe.'); e.code = 'DECRYPT'; throw e; }
   }
 
   return {
-    async create(email, password, data) {
-      const { data: r, error } = await sb.auth.signUp({ email, password });
-      if (error) throw new Error(frErr(error.message));
-      if (!r.session) throw new Error('Compte créé : confirmez votre email (lien reçu), puis connectez-vous.');
-      const session = await newSession(email, r.user.id, password);
-      await writeRow(session, data);
-      return session;
+    merge3,
+    async signIn(email, password) {
+      const { data, error } = await sb.auth.signInWithPassword({ email, password }); fail(error);
+      return { user: data.user.email, uid: data.user.id };
     },
-    async open(email, password, emptyData) {
-      const { data: r, error } = await sb.auth.signInWithPassword({ email, password });
-      if (error) throw new Error(frErr(error.message));
-      const row = await fetchRow(r.user.id);
-      if (!row) { const s = await newSession(email, r.user.id, password); const d = emptyData(); await writeRow(s, d); return { session: s, data: d }; }
-      const rec = row.vault;
-      const key = await deriveKey(password, unb64(rec.salt));
-      try {
-        return { session: { user: email, uid: r.user.id, key, salt: rec.salt, updatedAt: row.updated_at }, data: await decrypt(key, rec.box) };
-      } catch { throw new Error('Impossible de déchiffrer les données avec ce mot de passe.'); }
+    openPersonal,
+    async resetPersonal(uid, password, emptyData) {
+      const store = { table: 'vaults', idCol: 'user_id', id: uid, salt: randSalt(), exists: true };
+      store.key = await deriveKey(password, store.salt);
+      const row = await fetchRow(store); store.rev = row ? row.rev : 0; store.exists = !!row;
+      const d = emptyData(); store.base = null;
+      const { error } = row ? await sb.from('vaults').update({ vault: { v: 3, salt: store.salt, box: await encrypt(store.key, d) }, rev: store.rev + 1 }).eq('user_id', uid) : { error: null };
+      fail(error); if (row) { store.rev++; store.base = clone(d); } else await save(store, d);
+      return { store, data: d };
     },
-    save: writeRow,
-    // Renvoie les données si une version plus récente existe sur le serveur (modifiée depuis un autre appareil).
-    async pullIfNewer(session) {
-      const row = await fetchRow(session.uid);
-      if (!row || row.updated_at === session.updatedAt) return null;
-      const data = await decrypt(session.key, row.vault.box);
-      session.updatedAt = row.updated_at;
+    save, pull,
+
+    /* ----- Espaces partagés ----- */
+    async listSpaces() {
+      const { data, error } = await sb.from('spaces').select('id, name, owner, created_at').order('created_at'); fail(error);
       return data;
     },
-    async exportRecord(session) { return JSON.stringify((await fetchRow(session.uid)).vault); },
-    async importRecord(session, password, text) {
-      const rec = JSON.parse(text);
-      return decrypt(await deriveKey(password, unb64(rec.salt)), rec.box);
+    async createSpace(name, code, data) {
+      const salt = randSalt(), key = await deriveKey(code, salt);
+      const vault = { v: 3, salt, box: await encrypt(key, data) };
+      const { data: row, error } = await sb.from('spaces').insert({ name, vault, rev: 1 }).select('id, name, owner, created_at').single(); fail(error);
+      return { meta: row, store: { table: 'spaces', idCol: 'id', id: row.id, key, salt, rev: 1, base: clone(data), exists: true } };
     },
-    async changePassword(session, password, data) {
-      const { error } = await sb.auth.updateUser({ password });
-      if (error) throw new Error(frErr(error.message));
-      const s = await newSession(session.user, session.uid, password);
-      await writeRow(s, data);
-      return s;
+    async openSpace(id, code) {
+      const { data: row, error } = await sb.from('spaces').select('vault, rev').eq('id', id).single(); fail(error);
+      const key = await deriveKey(code, row.vault.salt);
+      let data; try { data = await decrypt(key, row.vault.box); } catch { throw new Error('Code secret incorrect.'); }
+      return { store: { table: 'spaces', idCol: 'id', id, key, salt: row.vault.salt, rev: row.rev, base: clone(data), exists: true }, data };
     },
+    async renameSpace(id, name) { const { error } = await sb.from('spaces').update({ name }).eq('id', id); fail(error); },
+    async deleteSpace(id) { const { error } = await sb.from('spaces').delete().eq('id', id); fail(error); },
+    async members(id) { const { data, error } = await sb.from('space_members').select('user_id, email, role').eq('space_id', id); fail(error); return data; },
+    async addMember(id, email) { const { error } = await sb.rpc('add_space_member', { p_space: id, p_email: email }); fail(error); },
+    async removeMember(id, userId) { const { error } = await sb.from('space_members').delete().eq('space_id', id).eq('user_id', userId); fail(error); },
+
+    /* ----- Sauvegarde / mot de passe ----- */
+    async exportRecord(store) { return JSON.stringify((await fetchRow(store)).vault); },
+    async importRecord(secret, text) { const rec = JSON.parse(text); return decrypt(await deriveKey(secret, rec.salt), rec.box); },
+    async changePassword(store, password, data) {
+      const { error } = await sb.auth.updateUser({ password }); fail(error);
+      const salt = randSalt(), key = await deriveKey(password, salt);
+      const { data: rows, error: e2 } = await sb.from('vaults').update({ vault: { v: 3, salt, box: await encrypt(key, data) }, rev: store.rev + 1 }).eq('user_id', store.id).select('rev'); fail(e2);
+      Object.assign(store, { salt, key, rev: rows[0].rev, base: clone(data) });
+    },
+    /* ----- Liens reçus par email (invitation / mot de passe oublié) ----- */
+    async sessionFromLink(params) {
+      const { data, error } = await sb.auth.setSession({ access_token: params.get('access_token'), refresh_token: params.get('refresh_token') }); fail(error);
+      return { user: data.user.email, uid: data.user.id };
+    },
+    async setPassword(password) { const { error } = await sb.auth.updateUser({ password }); fail(error); },
+    async sendReset(email) { const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname }); fail(error); },
     signOut: () => sb.auth.signOut(),
   };
 })();

@@ -37,6 +37,7 @@ const svg = p => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 const NAV = [
   ['dashboard', 'Tableau de bord', svg('<rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/>')],
   ['transactions', 'Opérations', svg('<path d="M7 7h13M7 7l3-3M7 7l3 3M17 17H4m13 0-3-3m3 3-3 3"/>')],
+  ['partners', 'Associés', svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17.5" cy="9" r="2.5"/><path d="M16 14.2a5 5 0 0 1 6 4.8"/>')],
   ['accounts', 'Comptes', svg('<rect x="2" y="5" width="20" height="14" rx="3"/><path d="M2 10h20M6 15h4"/>')],
   ['budgets', 'Budgets', svg('<path d="M21 12a9 9 0 1 1-9-9v9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/>')],
   ['goals', 'Objectifs', svg('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>')],
@@ -61,11 +62,34 @@ const DEFAULT_FORMULAS = [
   { name: 'Reste à vivre', emoji: '💸', expr: '[Revenus du mois] - [Dépenses du mois] - [Abonnements à venir ce mois]', format: 'money' },
 ];
 const emptyData = () => migrate({ currency: 'EUR', accounts: [], transactions: [], subscriptions: [] });
+const BIZ_CATS = [
+  ['Achats marchandises', 'expense', '📦', '#7c5cff'], ['Publicité', 'expense', '📣', '#f472b6'], ['Livraison & logistique', 'expense', '🚚', '#60a5fa'],
+  ['Frais de paiement', 'expense', '💳', '#fbbf24'], ['Logiciels & abonnements', 'expense', '💻', '#a78bfa'], ['Salaires', 'expense', '🧑‍💼', '#34d399'],
+  ['Comptable & juridique', 'expense', '⚖️', '#94a3b8'], ['Banque & assurances', 'expense', '🏦', '#14b8a6'], ['Impôts & taxes', 'expense', '🏛️', '#f97316'], ['Autre', 'expense', '🧾', '#64748b'],
+  ['Ventes', 'income', '🛍️', '#34d399'], ['Prestations', 'income', '🤝', '#22d3ee'], ['Autre revenu', 'income', '💰', '#84cc16'],
+];
+const PARTNER_EMOJI = ['🦁', '🐺', '🦅', '🐯', '🦊', '🐻'];
+function emptyBusiness(names) {
+  return migrate({
+    currency: 'EUR', kind: 'business',
+    categories: BIZ_CATS.map(([name, type, emoji, color]) => ({ id: uid(), name, type, emoji, color, budget: 0 })),
+    accounts: [{ id: uid(), name: 'Compte pro', kind: 'Courant', initial: 0, emoji: '🏢', color: '#22d3ee' }],
+    transactions: [], subscriptions: [],
+    partners: (names.length ? names : ['Associé 1']).map((name, i) => ({ id: uid(), name, parts: 1, salary: 0, emoji: PARTNER_EMOJI[i % 6], color: COLORS[i % COLORS.length] })),
+    formulas: [
+      { id: uid(), name: 'Marge nette', emoji: '📊', expr: '([Revenus du mois] - [Dépenses du mois]) / [Revenus du mois] * 100', format: 'percent' },
+      { id: uid(), name: 'Part de chaque associé', emoji: '🤝', expr: '[Bénéfice du mois] / [Nombre d\'associés]', format: 'money' },
+      { id: uid(), name: 'Poids de la pub', emoji: '📣', expr: '[Dépenses: Publicité] / [Revenus du mois] * 100', format: 'percent' },
+    ],
+    widgets: ['kpis', 'partners', 'flow', 'accounts', 'categories', 'formulas', 'balance', 'recent'].map(type => ({ type, on: true })),
+  });
+}
 
 function migrate(d) {
   d.v = 3;
   d.currency ??= 'EUR';
-  d.theme ??= 'dark';
+  if (d.theme && !localStorage.getItem('compta:theme')) localStorage.setItem('compta:theme', d.theme);
+  delete d.theme;
   // Catégories : ancien format { expense: [...], income: [...] } → objets
   if (!Array.isArray(d.categories)) {
     const old = d.categories || {};
@@ -92,11 +116,29 @@ function migrate(d) {
 const cat = name => D.categories.find(c => c.name === name) || { name, emoji: '❔', color: '#94a3b8', type: 'expense' };
 const acc = id => D.accounts.find(a => a.id === id);
 const monthOf = t => t.date.slice(0, 7);
+// Types d'opérations : income, expense, transfer (entre comptes), partner (mouvement d'associé : apport / dividende / remboursement).
+// Une dépense avec `paidBy` a été avancée par un associé avec son argent perso : elle ne touche aucun compte du business.
 function balanceOf(a, until = '9999-12-31') {
   return a.initial + sum(D.transactions.filter(t => t.date <= until), t =>
     t.type === 'income' && t.accountId === a.id ? t.amount :
-    t.type === 'expense' && t.accountId === a.id ? -t.amount :
-    t.type === 'transfer' ? (t.accountId === a.id ? -t.amount : t.toAccountId === a.id ? t.amount : 0) : 0);
+    t.type === 'expense' && t.accountId === a.id && !t.paidBy ? -t.amount :
+    t.type === 'transfer' ? (t.accountId === a.id ? -t.amount : t.toAccountId === a.id ? t.amount : 0) :
+    t.type === 'partner' && t.accountId === a.id ? (t.kind === 'apport' ? t.amount : -t.amount) : 0);
+}
+const partnerTotal = () => sum(D.partners || [], p => p.parts) || 1;
+const shareOf = p => p.parts / partnerTotal();
+const PKIND = { apport: ['Apport', '💵', 'L\'associé met de l\'argent dans le business'], dividende: ['Part de bénéfice', '💰', 'Le business verse sa part de bénéfice à l\'associé'], salaire: ['Salaire', '🧑‍💼', 'Salaire versé à l\'associé (compté comme une dépense)'], remboursement: ['Remboursement', '↩️', 'Le business rembourse un apport ou une avance'] };
+// Situation d'un associé, depuis le début (ou jusqu'à une date)
+function partnerStatus(p, until = '9999-12-31') {
+  const tx = D.transactions.filter(t => t.date <= until);
+  const profit = sum(tx.filter(t => t.type === 'income'), t => t.amount) - sum(tx.filter(t => t.type === 'expense'), t => t.amount);
+  const share = profit * shareOf(p);
+  const of = (type, kind) => sum(tx.filter(t => t.type === type && t.partnerId === p.id && (!kind || t.kind === kind)), t => t.amount);
+  const dividends = of('partner', 'dividende'), salaries = sum(tx.filter(t => t.type === 'expense' && t.toPartner === p.id), t => t.amount);
+  const contributions = of('partner', 'apport'), advances = sum(tx.filter(t => t.type === 'expense' && t.paidBy === p.id), t => t.amount), refunds = of('partner', 'remboursement');
+  const c = x => Math.round(x * 100) / 100 || 0; // arrondi au centime (évite les « -0,00 € »)
+  const toCollect = c(share - dividends), toRefund = c(contributions + advances - refunds);
+  return { share, dividends, salaries, contributions, advances, refunds, toCollect, toRefund, owed: c(toCollect + toRefund), received: dividends + salaries + refunds };
 }
 const totalBalance = (until) => sum(D.accounts.filter(a => !a.excluded), a => balanceOf(a, until));
 const txOf = (ym, type) => D.transactions.filter(t => monthOf(t) === ym && (!type || t.type === type));
@@ -132,6 +174,12 @@ function variables() {
   add('Général', 'Budget total', () => sum(D.categories, c => c.budget));
   add('Général', 'Jour du mois', () => new Date().getDate());
   add('Général', 'Jours dans le mois', () => new Date(...(([y, m]) => [y, m, 0])(ymd(curMonth))).getDate());
+  if (D.partners) {
+    add('Associés', 'Bénéfice du mois', () => incomeOf(curMonth) - expenseOf(curMonth));
+    add('Associés', 'Bénéfice depuis le début', () => sum(D.transactions.filter(t => t.type === 'income'), t => t.amount) - sum(D.transactions.filter(t => t.type === 'expense'), t => t.amount));
+    add('Associés', "Nombre d'associés", () => D.partners.length);
+    D.partners.forEach(p => { add('Associés', `Associé: ${p.name} (part %)`, () => shareOf(p) * 100); add('Associés', `Associé: ${p.name} (dû)`, () => partnerStatus(p).owed); add('Associés', `Associé: ${p.name} (reste à toucher)`, () => partnerStatus(p).toCollect); });
+  }
   D.accounts.forEach(a => add('Comptes', `Compte: ${a.name}`, () => balanceOf(a)));
   D.categories.filter(c => c.type === 'expense').forEach(c => add('Dépenses par catégorie', `Dépenses: ${c.name}`, () => catSpend(c.name, curMonth)));
   D.categories.filter(c => c.type === 'income').forEach(c => add('Revenus par catégorie', `Revenus: ${c.name}`, () => catSpend(c.name, curMonth)));
@@ -161,56 +209,210 @@ function safeFormula(f) { try { const v = evalFormula(f); return { ok: true, v, 
 /* =====================================================================
    Persistance & synchronisation
    ===================================================================== */
-let saveTimer;
+// Plusieurs « espaces » : l'espace perso + des espaces partagés (business…). D = données de l'espace actif.
+let me = null;                 // { user, uid }
+let personal = null;           // { store, D }
+let spaceList = [];            // métadonnées des espaces partagés visibles
+const opened = {};             // id → { store, D } espaces déverrouillés
+let active = 'perso';
+const curStore = () => active === 'perso' ? personal.store : opened[active].store;
+const curMeta = () => spaceList.find(s => s.id === active);
+const isBiz = () => !!(D && D.partners);
+
+let saveTimer, saving = null, pending = null;
 function persist() {
-  setSync('saving'); clearTimeout(saveTimer);
-  return new Promise(res => saveTimer = setTimeout(async () => {
-    try { await Vault.save(session, D); setSync('ok'); } catch (e) { setSync('err'); toast('⚠️ ' + e.message); }
-    res();
-  }, 350));
+  setSync('saving');
+  const store = curStore(), key = active;
+  if (pending && pending.key !== key) { clearTimeout(saveTimer); const p = pending; pending = null; doSave(p.store, p.key); } // autre espace en attente : on l'enregistre tout de suite
+  clearTimeout(saveTimer); pending = { store, key };
+  return new Promise(res => saveTimer = setTimeout(() => { pending = null; saving = doSave(store, key).finally(res); }, 350));
 }
+async function doSave(store, key) {
+  const holder = key === 'perso' ? personal : opened[key];
+  const sent = JSON.parse(JSON.stringify(holder.D));
+  try {
+    const r = await Vault.save(store, holder.D);
+    if (r.merged) { // modifications simultanées d'un autre appareil / associé : fusion
+      holder.D = migrate(Vault.merge3(sent, holder.D, r.merged));
+      if (key === active) { D = holder.D; render(); }
+      toast('🔀 Fusionné avec les modifications d\'un autre appareil');
+      if (JSON.stringify(holder.D) !== JSON.stringify(r.merged)) return doSave(store, key);
+    }
+    setSync('ok');
+  } catch (e) { setSync('err'); toast('⚠️ ' + e.message); }
+}
+async function flush() { if (pending) { clearTimeout(saveTimer); const p = pending; pending = null; await doSave(p.store, p.key); } else if (saving) await saving; }
 async function commit(msg) { render(); if (msg) toast(msg); await persist(); }
 function setSync(st) { const el = $('#sync'); el.className = 'sync ' + st; el.textContent = { saving: 'Synchronisation…', ok: 'Synchronisé', err: 'Hors ligne' }[st]; }
 async function pull() {
-  if (!session || $('#modal').open || editing) return;
-  try { const d = await Vault.pullIfNewer(session); if (d) { D = migrate(d); render(); toast('🔄 Mis à jour depuis un autre appareil'); } setSync('ok'); } catch { setSync('err'); }
+  if (!me || $('#modal').open || editing || $('#sync').classList.contains('saving')) return;
+  try {
+    const holder = active === 'perso' ? personal : opened[active];
+    const d = await Vault.pull(holder.store);
+    if (d) { holder.D = D = migrate(d); render(); toast(active === 'perso' ? '🔄 Mis à jour depuis un autre appareil' : '🔄 Mis à jour par un associé'); }
+    setSync('ok');
+  } catch { setSync('err'); }
 }
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && pull());
-setInterval(pull, 60000);
-function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('show'), 2600); }
+setInterval(() => pull(), 20000);
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('show'), 2800); }
 
 /* =====================================================================
-   Connexion
+   Connexion, invitation, mot de passe oublié
    ===================================================================== */
+function authMode(mode, msg = '') {
+  $$('[data-auth]').forEach(el => el.classList.toggle('hidden', el.dataset.auth !== mode));
+  $('#auth-error').textContent = ''; $('#auth-info').textContent = msg;
+}
+async function afterSignIn(password) {
+  try { const r = await Vault.openPersonal(me.uid, password, emptyData); personal = { store: r.store, D: migrate(r.data) }; }
+  catch (e) {
+    if (e.code !== 'DECRYPT') throw e;
+    authMode('reset', ''); pass = password; return; // propose de repartir d'un espace perso vierge
+  }
+  pass = password; localStorage.setItem('compta:last', me.user);
+  try { spaceList = await Vault.listSpaces(); } catch { spaceList = []; }
+  D = personal.D; active = 'perso';
+  enterApp();
+  const last = localStorage.getItem('compta:space');
+  if (last && last !== 'perso' && spaceList.some(s => s.id === last)) switchSpace(last, true);
+}
 $('#auth-form').onsubmit = async e => {
   e.preventDefault();
   const u = $('#auth-user').value.trim(), p = $('#auth-pass').value, btn = $('#auth-submit');
   $('#auth-error').textContent = ''; btn.disabled = true; btn.firstChild.textContent = 'Déchiffrement…';
-  try {
-    const r = await Vault.open(u, p, emptyData);
-    session = r.session; D = migrate(r.data); pass = p;
-    localStorage.setItem('compta:last', u);
-    enterApp();
-  } catch (ex) { $('#auth-error').textContent = ex.message; }
+  try { me = await Vault.signIn(u, p); await afterSignIn(p); }
+  catch (ex) { $('#auth-error').textContent = ex.message; }
   finally { btn.disabled = false; btn.firstChild.textContent = 'Se connecter'; }
 };
+$('#auth-forgot').onclick = async () => {
+  const u = $('#auth-user').value.trim();
+  if (!u) return $('#auth-error').textContent = "Saisissez d'abord votre email.";
+  try { await Vault.sendReset(u); authMode('login', '📧 Si un compte existe, un email de réinitialisation vient d\'être envoyé.'); }
+  catch (e) { $('#auth-error').textContent = e.message; }
+};
+$('#setpass-form').onsubmit = async e => {
+  e.preventDefault();
+  const p = $('#sp-pass').value, btn = $('#setpass-form button');
+  if (p.length < 10) return $('#auth-error').textContent = '10 caractères minimum.';
+  if (p !== $('#sp-pass2').value) return $('#auth-error').textContent = 'Les mots de passe ne correspondent pas.';
+  btn.disabled = true;
+  try { await Vault.setPassword(p); await afterSignIn(p); }
+  catch (ex) { $('#auth-error').textContent = ex.message; }
+  finally { btn.disabled = false; }
+};
+$('#reset-yes').onclick = async () => {
+  try { const r = await Vault.resetPersonal(me.uid, pass, emptyData); personal = { store: r.store, D: migrate(r.data) };
+    spaceList = await Vault.listSpaces().catch(() => []); D = personal.D; active = 'perso'; localStorage.setItem('compta:last', me.user); enterApp(); toast('Espace perso réinitialisé. Vos espaces partagés sont intacts.'); }
+  catch (e) { $('#auth-error').textContent = e.message; }
+};
+$('#reset-no').onclick = () => location.reload();
+// Lien reçu par email : #access_token=…&type=invite|recovery
+(async () => {
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get('error_description')) { history.replaceState(null, '', location.pathname); authMode('login', ''); $('#auth-error').textContent = 'Lien invalide ou expiré : ' + h.get('error_description').replace(/\+/g, ' '); return; }
+  if (!h.get('access_token')) return;
+  history.replaceState(null, '', location.pathname);
+  try {
+    me = await Vault.sessionFromLink(h);
+    authMode('setpass', h.get('type') === 'invite' ? `Bienvenue ${me.user} ! Choisissez votre mot de passe.` : `Nouveau mot de passe pour ${me.user}.`);
+  } catch (e) { $('#auth-error').textContent = 'Lien invalide ou expiré.'; }
+})();
 if (localStorage.getItem('compta:last')) { $('#auth-user').value = localStorage.getItem('compta:last'); }
-$('#logout').onclick = async () => {
-  if ($('#sync').classList.contains('saving')) { clearTimeout(saveTimer); try { await Vault.save(session, D); } catch {} }
-  session = pass = D = null; try { await Vault.signOut(); } catch {} location.reload(); };
-let idle; const resetIdle = () => { clearTimeout(idle); idle = setTimeout(() => session && $('#logout').click(), 15 * 60 * 1000); };
+$('#logout').onclick = async () => { try { await flush(); } catch {} me = pass = D = null; try { await Vault.signOut(); } catch {} location.replace(location.pathname); };
+let idle; const resetIdle = () => { clearTimeout(idle); idle = setTimeout(() => me && $('#logout').click(), 15 * 60 * 1000); };
 ['click', 'keydown', 'mousemove', 'touchstart', 'scroll'].forEach(ev => addEventListener(ev, resetIdle, { passive: true }));
 
 function enterApp() {
-  document.documentElement.dataset.theme = D.theme;
+  document.documentElement.dataset.theme = localStorage.getItem('compta:theme') || 'dark';
   $('#auth').classList.add('hidden'); $('#app').classList.remove('hidden');
-  $('#who').textContent = session.user; setSync('ok'); resetIdle();
-  const navHtml = NAV.map(([k, l, i]) => `<button class="nav-item" data-go="${k}">${i}<span>${l}</span></button>`).join('');
-  $('#nav').innerHTML = navHtml;
-  $('#bottom-nav').innerHTML = NAV.filter(n => ['dashboard', 'transactions', 'accounts', 'budgets', 'goals', 'settings'].includes(n[0])).map(([k, l, i]) => `<button class="nav-item" data-go="${k}">${i}<span>${l.split(' ')[0]}</span></button>`).join('');
+  $('#who').textContent = me.user; setSync('ok'); resetIdle();
+  buildNav();
   const auto = processAutoSubs();
   go(location.hash.slice(1) || 'dashboard');
   if (auto) { toast(`🔁 ${auto} prélèvement(s) automatique(s) enregistré(s)`); persist(); }
+}
+function buildNav() {
+  const items = NAV.filter(([k]) => k !== 'partners' || isBiz());
+  $('#nav').innerHTML = items.map(([k, l, i]) => `<button class="nav-item" data-go="${k}">${i}<span>${l}</span></button>`).join('');
+  const mob = isBiz() ? ['dashboard', 'transactions', 'partners', 'accounts', 'settings'] : ['dashboard', 'transactions', 'accounts', 'budgets', 'settings'];
+  $('#bottom-nav').innerHTML = items.filter(n => mob.includes(n[0])).map(([k, l, i]) => `<button class="nav-item" data-go="${k}">${i}<span>${l.split(' ')[0]}</span></button>`).join('');
+  renderSwitcher();
+}
+
+/* =====================================================================
+   Espaces partagés
+   ===================================================================== */
+function renderSwitcher() {
+  const m = curMeta();
+  const label = active === 'perso' ? '👤 Personnel' : `🏢 ${esc(m?.name || 'Espace')}`;
+  const html = `<button class="space-btn" data-act="space-menu"><span class="sp-ico">${active === 'perso' ? '👤' : '🏢'}</span><span class="sp-name">${active === 'perso' ? 'Personnel' : esc(m?.name || 'Espace')}</span><span class="sp-car">▾</span></button>`;
+  $('#space-switch').innerHTML = html; $('#space-switch-m').innerHTML = html;
+  document.title = (active === 'perso' ? '' : (m?.name || '') + ' · ') + 'Compta';
+  void label;
+}
+function spaceMenu() {
+  const knownCodes = personal.D.spaceCodes || {};
+  openForm({ title: 'Changer d\'espace', icon: '🗂️', saveLabel: 'Fermer', values: {},
+    fields: [{ type: 'html', html: () => `<div class="list">
+      <div class="item ${active === 'perso' ? 'cur' : ''}" data-space="perso"><div class="bubble" style="--c:#7c5cff">👤</div><div class="main"><div class="t">Personnel</div><div class="s">Votre compta privée</div></div>${active === 'perso' ? '<span class="tag" style="--c:#34d399">actif</span>' : ''}</div>
+      ${spaceList.map(s => `<div class="item ${active === s.id ? 'cur' : ''}" data-space="${s.id}"><div class="bubble" style="--c:#22d3ee">🏢</div><div class="main"><div class="t">${esc(s.name)}</div><div class="s">${s.owner === me.uid ? 'Vous êtes créateur' : 'Partagé avec vous'}${knownCodes[s.id] || opened[s.id] ? '' : ' · 🔒 code requis'}</div></div>${active === s.id ? '<span class="tag" style="--c:#34d399">actif</span>' : ''}</div>`).join('')}
+      </div><button type="button" class="btn block" style="margin-top:14px" data-space="new">＋ Créer un espace partagé (business…)</button>` }],
+    onSave() {} });
+  $$('[data-space]', $('#modal-form')).forEach(el => el.onclick = () => { $('#modal').close(); el.dataset.space === 'new' ? newSpaceForm() : switchSpace(el.dataset.space); });
+}
+async function switchSpace(id, silent) {
+  if (id === active) return;
+  await flush();
+  if (id === 'perso') { active = 'perso'; D = personal.D; }
+  else {
+    if (!opened[id]) {
+      const code = (personal.D.spaceCodes || {})[id];
+      if (!code) return askCode(id);
+      try { const r = await Vault.openSpace(id, code); opened[id] = { store: r.store, D: migrate(r.data) }; }
+      catch (e) { if (/incorrect/.test(e.message)) return askCode(id, 'Le code enregistré ne fonctionne plus.'); return toast('⚠️ ' + e.message); }
+    }
+    active = id; D = opened[id].D;
+  }
+  localStorage.setItem('compta:space', active);
+  buildNav(); go(VIEWS[view] && (view !== 'partners' || isBiz()) ? view : 'dashboard');
+  if (!silent) toast(active === 'perso' ? '👤 Espace personnel' : `🏢 ${curMeta().name}`);
+}
+function askCode(id, msg) {
+  const s = spaceList.find(x => x.id === id);
+  openForm({ title: `Déverrouiller « ${s.name} »`, icon: '🔑', saveLabel: 'Déverrouiller', values: {},
+    fields: [{ type: 'html', html: () => `<p class="muted small" style="margin-top:0">${msg ? msg + ' ' : ''}Saisissez le <b>code secret de l'espace</b>, transmis par la personne qui l'a créé. Il ne vous sera demandé qu'une fois.</p>` },
+      { name: 'code', label: 'Code secret', type: 'password', required: true }],
+    onSave(v) {
+      Vault.openSpace(id, v.code.trim()).then(r => {
+        opened[id] = { store: r.store, D: migrate(r.data) };
+        (personal.D.spaceCodes ||= {})[id] = v.code.trim();
+        const was = active; active = 'perso'; D = personal.D; persist(); // enregistre le code dans l'espace perso chiffré
+        active = was; switchSpace(id);
+      }).catch(e => { toast('⚠️ ' + e.message); askCode(id, e.message); });
+    } });
+}
+function genCode() { const w = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', r = crypto.getRandomValues(new Uint32Array(16)); return [...r].map(x => w[x % w.length]).join('').match(/.{4}/g).join('-'); }
+function newSpaceForm() {
+  openForm({ title: 'Nouvel espace partagé', icon: '🏢', values: { name: 'Business', code: genCode(), partners: 'Nasrat, Reda, Samy' }, saveLabel: 'Créer l\'espace',
+    fields: [
+      { name: 'name', label: "Nom de l'espace", required: true },
+      { name: 'partners', label: 'Associés (séparés par des virgules) — parts égales par défaut', placeholder: 'Nasrat, Reda, Samy' },
+      { name: 'code', label: 'Code secret de l\'espace (à transmettre à vos associés)', required: true },
+      { type: 'html', html: () => `<p class="hint">🔐 Ce code chiffre toutes les données de l'espace. Notez-le en lieu sûr et envoyez-le à vos associés par un canal privé. <b>Sans lui, les données sont irrécupérables.</b></p>` },
+    ],
+    onSave(v) {
+      if (v.code.trim().length < 10) return 'Code trop court (10 caractères minimum).';
+      const names = v.partners.split(',').map(x => x.trim()).filter(Boolean);
+      const data = emptyBusiness(names);
+      Vault.createSpace(v.name.trim(), v.code.trim(), data).then(async r => {
+        spaceList.push(r.meta); opened[r.meta.id] = { store: r.store, D: migrate(data) };
+        (personal.D.spaceCodes ||= {})[r.meta.id] = v.code.trim();
+        active = 'perso'; D = personal.D; await persist(); await flush();
+        await switchSpace(r.meta.id); go('partners');
+        toast('🏢 Espace créé ! Invitez vos associés depuis Réglages.');
+      }).catch(e => toast('⚠️ ' + e.message));
+    } });
 }
 document.addEventListener('click', e => { const g = e.target.closest('[data-go]'); if (g && !(editing && g.closest('.widget'))) go(g.dataset.go); });
 function go(v) { if (!VIEWS[v]) v = 'dashboard'; view = v; editing = false; history.replaceState(null, '', '#' + v); render(true); scrollTo({ top: 0 }); }
@@ -260,10 +462,14 @@ const empty = (icon, text, btn = '') => `<div class="empty"><span class="big">${
 const bar = (pct, color, over) => `<div class="bar ${over ? 'over' : ''}"><i data-w="${clamp(pct, 0, 100).toFixed(1)}" style="${color ? `--c:${color}` : ''}"></i></div>`;
 
 function txItem(t, showDate) {
-  const c = t.type === 'transfer' ? { emoji: '🔁', color: '#22d3ee' } : cat(t.category);
+  const P = id => (D.partners || []).find(p => p.id === id);
+  const pa = P(t.partnerId || t.paidBy || t.toPartner);
+  const c = t.type === 'transfer' ? { emoji: '🔁', color: '#22d3ee' } : t.type === 'partner' ? { emoji: PKIND[t.kind]?.[1] || '🤝', color: pa?.color || '#a78bfa' } : cat(t.category);
   const a = acc(t.accountId), to = acc(t.toAccountId);
-  const sub = t.type === 'transfer' ? `${esc(a?.name || '?')} → ${esc(to?.name || '?')}` : `${esc(t.category)} · ${esc(a?.name || '—')}`;
-  const amt = t.type === 'income' ? `<span class="pos">+${fmt(t.amount)}</span>` : t.type === 'expense' ? `−${fmt(t.amount)}` : `<span style="color:var(--a2)">${fmt(t.amount)}</span>`;
+  const sub = t.type === 'transfer' ? `${esc(a?.name || '?')} → ${esc(to?.name || '?')}`
+    : t.type === 'partner' ? `${PKIND[t.kind]?.[0]} · ${pa ? pa.emoji + ' ' + esc(pa.name) : '?'} · ${esc(a?.name || '—')}`
+    : `${esc(t.category)} · ${t.paidBy ? `avancé par ${pa ? pa.emoji + ' ' + esc(pa.name) : '?'}` : esc(a?.name || '—')}${t.toPartner ? ` · pour ${pa ? esc(pa.name) : '?'}` : ''}`;
+  const amt = t.type === 'income' || (t.type === 'partner' && t.kind === 'apport') ? `<span class="pos">+${fmt(t.amount)}</span>` : t.type === 'expense' || t.type === 'partner' ? `−${fmt(t.amount)}` : `<span style="color:var(--a2)">${fmt(t.amount)}</span>`;
   return `<div class="item" data-tx="${t.id}"><div class="bubble" style="--c:${c.color}">${c.emoji}</div><div class="main"><div class="t">${esc(t.label)}</div><div class="s">${sub}${t.note ? ' · ' + esc(t.note) : ''}</div></div><div class="amt">${amt}${showDate ? `<small>${dateLabel(t.date)}</small>` : ''}</div></div>`;
 }
 document.addEventListener('click', e => {
@@ -316,6 +522,10 @@ const WIDGETS = {
   recent: { title: 'Dernières opérations', w: 8, render() {
     const list = [...D.transactions].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 7).map(t => txItem(t, true)).join('');
     return `<div class="card"><div class="card-h"><h3>🧾 Dernières opérations</h3><button class="link" data-go="transactions">Tout voir →</button></div><div class="list">${list || empty('🧾', 'Aucune opération', '<button class="btn sm primary" data-act="new-tx">+ Ajouter une opération</button>')}</div></div>`; } },
+  partners: { title: 'Associés', w: 12, biz: true, render() {
+    const profit = incomeOf(curMonth) - expenseOf(curMonth);
+    const cards = D.partners.map(p => { const s = partnerStatus(p); return `<div class="card kpi click" data-go="partners" style="--c:${p.color}"><div class="lbl">${p.emoji} ${esc(p.name)} · ${(shareOf(p) * 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %</div><div class="val ${profit * shareOf(p) < 0 ? 'neg' : ''}" data-count="${profit * shareOf(p)}"></div><span class="delta">Total dû : <b class="${s.owed < 0 ? 'neg' : ''}">&nbsp;${fmt(s.owed)}</b></span></div>`; }).join('');
+    return `<div class="card"><div class="card-h"><h3>🤝 Part de chacun · ${monthLabel(curMonth)}</h3><button class="link" data-go="partners">Détail →</button></div><div class="kpis">${cards}</div></div>`; } },
   networth: { title: 'Répartition du patrimoine', w: 4, render() {
     return `<div class="card"><div class="card-h"><h3>🥧 Répartition du patrimoine</h3></div><div class="chart-box"><canvas id="c-nw"></canvas></div></div>`; }, after: networthChart },
   calendar: { title: 'Dépenses par jour', w: 8, render() {
@@ -377,13 +587,14 @@ const VIEWS = {
     title: 'Tableau de bord', sub: () => `Bonjour 👋 Voici l'état de vos finances en ${monthLabel(curMonth)}.`,
     actions: () => `${monthNav()}<button class="btn ${editing ? 'primary' : ''}" data-act="edit-dash">${editing ? '✓ Terminer' : '✏️ Personnaliser'}</button>`,
     render() {
-      const ws = D.widgets.filter(w => w.on && WIDGETS[w.type]);
+      const okW = w => WIDGETS[w.type] && (!WIDGETS[w.type].biz || isBiz());
+      const ws = D.widgets.filter(w => w.on && okW(w));
       const html = ws.map(w => { const W = WIDGETS[w.type], width = w.w || W.w; return `<div class="widget w-${width}" data-widget="${w.type}" draggable="${editing}"><div class="w-tools"><button data-act="w-size" data-id="${w.type}">↔ ${width === 12 ? 'Large' : width === 8 ? 'Moyen' : width === 6 ? 'Demi' : 'Petit'}</button><button data-act="w-hide" data-id="${w.type}">✕ Masquer</button></div>${W.render()}</div>`; }).join('');
-      const hidden = D.widgets.filter(w => !w.on && WIDGETS[w.type]);
+      const hidden = D.widgets.filter(w => !w.on && okW(w));
       return `<div class="grid ${editing ? 'editing' : ''}" id="dash">${html}</div>${editing ? `<div class="add-widgets"><span class="muted small" style="width:100%">Glissez-déposez les blocs pour les réorganiser. Ajoutez des blocs :</span>${hidden.map(w => `<button class="chip" data-act="w-show" data-id="${w.type}">＋ ${WIDGETS[w.type].title}</button>`).join('') || '<span class="faint small">Tous les blocs sont affichés.</span>'}<span class="spacer"></span><button class="chip" data-act="w-reset">↺ Disposition par défaut</button></div>` : ''}`;
     },
     after() {
-      D.widgets.filter(w => w.on).forEach(w => WIDGETS[w.type]?.after?.());
+      D.widgets.filter(w => w.on && WIDGETS[w.type] && (!WIDGETS[w.type].biz || isBiz())).forEach(w => WIDGETS[w.type].after?.());
       if (!editing) return;
       let dragged;
       $$('.widget').forEach(el => {
@@ -421,6 +632,69 @@ const VIEWS = {
       const upd = () => { Object.assign(f, { q: $('#f-q').value, type: $('#f-type').value, acc: $('#f-acc').value, cat: $('#f-cat').value, all: $('#f-all').checked }); const pos = $('#f-q').selectionStart; render(); const q = $('#f-q'); if (document.activeElement !== q && f.q) { q.focus(); q.setSelectionRange(pos, pos); } };
       $('#f-q').oninput = () => { clearTimeout(this._q); this._q = setTimeout(upd, 220); };
       ['#f-type', '#f-acc', '#f-cat', '#f-all'].forEach(s => $(s).onchange = upd);
+    },
+  },
+
+  partners: {
+    title: 'Associés', sub: () => `${D.partners.length} associés · ${D.partners.map(p => `${p.emoji} ${p.name} ${(shareOf(p) * 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %`).join(' · ')}`,
+    actions: () => {
+      const per = D.pPeriod || 'month';
+      return `<div class="seg mini">${[['month', 'Mois'], ['year', 'Année'], ['all', 'Depuis le début']].map(([k, l]) => `<label><input type="radio" name="pper" value="${k}" ${per === k ? 'checked' : ''} data-act="pper" data-id="${k}">${l}</label>`).join('')}</div>
+        ${per === 'month' ? monthNav() : per === 'year' ? `<div class="month-nav"><button data-month="-12">‹</button><span>${curMonth.slice(0, 4)}</span><button data-month="12">›</button></div>` : ''}
+        <button class="btn" data-act="edit-partners">⚙️ Associés</button><button class="btn primary" data-act="new-pmove">＋ Mouvement</button>`;
+    },
+    render() {
+      const per = D.pPeriod || 'month', inP = t => per === 'all' || (per === 'year' ? t.date.slice(0, 4) === curMonth.slice(0, 4) : monthOf(t) === curMonth);
+      const tx = D.transactions.filter(inP);
+      const ca = sum(tx.filter(t => t.type === 'income'), t => t.amount), dep = sum(tx.filter(t => t.type === 'expense'), t => t.amount), profit = ca - dep;
+      const cash = sum(D.accounts, a => balanceOf(a));
+      const perLabel = per === 'month' ? monthLabel(curMonth) : per === 'year' ? curMonth.slice(0, 4) : 'depuis le début';
+      const st = D.partners.map(p => ({ p, s: partnerStatus(p) }));
+      const line = (l, v, cls = '', hint = '') => `<div class="pline ${cls}" ${hint ? `title="${esc(hint)}"` : ''}><span>${l}</span><b>${fmt(v)}</b></div>`;
+      const cards = st.map(({ p, s }) => `<div class="card partner" style="--c:${p.color}">
+        <div class="p-head"><div class="p-av">${p.emoji}</div><div><div class="p-name">${esc(p.name)}</div><div class="muted small">${(shareOf(p) * 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} % des parts${p.salary ? ` · salaire ${fmt0(p.salary)}/mois` : ''}</div></div></div>
+        <div class="p-share"><span class="muted small">Part du bénéfice · ${perLabel}</span><div class="val ${profit < 0 ? 'neg' : ''}" data-count="${profit * shareOf(p)}"></div></div>
+        <div class="p-sec">Bénéfices <span class="faint">(depuis le début)</span></div>
+        ${line('Sa part des bénéfices', s.share)}${line('Déjà versé', -s.dividends, 'muted')}${line('Reste à toucher', s.toCollect, s.toCollect < 0 ? 'neg strong' : 'strong', s.toCollect < 0 ? 'A reçu plus que sa part : à compenser' : '')}
+        <div class="p-sec">Avances & apports</div>
+        ${line('Apports', s.contributions)}${line('Frais avancés (perso)', s.advances)}${line('Déjà remboursé', -s.refunds, 'muted')}${line('À rembourser', s.toRefund, 'strong')}
+        ${s.salaries ? `<div class="p-sec">Salaires</div>${line('Salaires perçus', s.salaries)}` : ''}
+        <div class="p-total"><span>Le business lui doit</span><b class="${s.owed < 0 ? 'neg' : 'pos'}">${fmt(s.owed)}</b></div>
+        <div class="row" style="margin-top:12px;justify-content:flex-start;gap:8px">
+          <button class="btn sm" data-act="pay-share" data-id="${p.id}" ${s.toCollect > 0.005 ? '' : 'disabled'}>💰 Verser sa part</button>
+          <button class="btn sm" data-act="refund" data-id="${p.id}" ${s.toRefund > 0.005 ? '' : 'disabled'}>↩️ Rembourser</button>
+          <button class="btn sm" data-act="pmove" data-id="${p.id}">＋</button>
+        </div></div>`).join('');
+      const due = st.filter(x => x.s.owed > 0.005), totalDue = sum(due, x => x.s.owed);
+      const neg = st.filter(x => x.s.owed < -0.005);
+      const settle = `<div class="card"><div class="card-h"><h3>⚖️ Équilibrage</h3>${due.length ? `<button class="btn sm primary" data-act="settle-all">Tout verser</button>` : ''}</div>
+        ${due.length || neg.length ? `<div class="list">${due.map(({ p, s }) => `<div class="item" style="cursor:default"><div class="bubble" style="--c:${p.color}">${p.emoji}</div><div class="main"><div class="t">Verser ${fmt(s.owed)} à ${esc(p.name)}</div><div class="s">${s.toCollect > 0.005 ? `${fmt(s.toCollect)} de bénéfices` : ''}${s.toCollect > 0.005 && s.toRefund > 0.005 ? ' + ' : ''}${s.toRefund > 0.005 ? `${fmt(s.toRefund)} de remboursement` : ''}</div></div></div>`).join('')}
+          ${neg.map(({ p, s }) => `<div class="item" style="cursor:default"><div class="bubble" style="--c:${p.color}">${p.emoji}</div><div class="main"><div class="t warn">${esc(p.name)} a perçu ${fmt(-s.owed)} de trop</div><div class="s">À compenser lors des prochains versements (ou par un apport).</div></div></div>`).join('')}</div>
+          <p class="small ${totalDue > cash ? 'neg' : 'muted'}" style="margin:12px 0 0">${totalDue > cash ? `⚠️ Trésorerie insuffisante : il faut ${fmt(totalDue)} mais les comptes du business contiennent ${fmt(cash)}.` : `Total à verser : <b>${fmt(totalDue)}</b> · trésorerie disponible : ${fmt(cash)}.`}</p>`
+          : empty('✅', 'Tout est équilibré : personne ne doit rien à personne.')}</div>`;
+      const sal = D.partners.filter(p => p.salary > 0);
+      const salCard = sal.length ? `<div class="card"><div class="card-h"><h3>🧑‍💼 Salaires · ${monthLabel(curMonth)}</h3><button class="btn sm" data-act="pay-salaries">Verser les salaires du mois</button></div><div class="list">${sal.map(p => { const paid = sum(txOf(curMonth, 'expense').filter(t => t.toPartner === p.id), t => t.amount); return `<div class="item" style="cursor:default"><div class="bubble" style="--c:${p.color}">${p.emoji}</div><div class="main"><div class="t">${esc(p.name)}</div><div class="s">${fmt(p.salary)} / mois</div></div><div class="amt ${paid >= p.salary ? 'pos' : 'warn'}">${paid >= p.salary ? '✓ versé' : paid ? `${fmt(paid)} versés` : 'à verser'}</div></div>`; }).join('')}</div></div>` : '';
+      const moves = D.transactions.filter(t => inP(t) && (t.type === 'partner' || t.paidBy || t.toPartner)).sort((a, b) => b.date.localeCompare(a.date));
+      return `<div class="kpis" style="margin-bottom:18px">
+          <div class="card kpi" style="--c:var(--pos)"><div class="ico">🛍️</div><div class="lbl">Chiffre d'affaires · ${perLabel}</div><div class="val pos" data-count="${ca}"></div></div>
+          <div class="card kpi" style="--c:var(--neg)"><div class="ico">🧾</div><div class="lbl">Dépenses · ${perLabel}</div><div class="val neg" data-count="${dep}"></div></div>
+          <div class="card kpi hero"><div class="ico">💎</div><div class="lbl">Bénéfice net · ${perLabel}</div><div class="val ${profit < 0 ? 'neg' : ''}" data-count="${profit}"></div><span class="delta">${ca ? (profit / ca * 100).toFixed(0) + ' % de marge' : '—'}</span></div>
+          <div class="card kpi" style="--c:var(--a2)"><div class="ico">🏦</div><div class="lbl">Trésorerie du business</div><div class="val" data-count="${cash}"></div></div></div>
+        <div class="partner-grid">${cards}</div>
+        <div class="grid" style="margin-top:18px"><div class="w-6">${settle}${salCard ? '<div style="height:18px"></div>' + salCard : ''}</div>
+          <div class="w-6"><div class="card"><div class="card-h"><h3>📊 Ce que chacun a reçu (depuis le début)</h3></div><div class="chart-box"><canvas id="c-partners"></canvas></div></div></div>
+          <div class="card w-12"><div class="card-h"><h3>🧾 Mouvements des associés · ${perLabel}</h3></div><div class="list">${moves.map(t => txItem(t, true)).join('') || empty('🤝', 'Aucun mouvement : apports, avances de frais, salaires et versements apparaîtront ici.', '<button class="btn sm primary" data-act="new-pmove">＋ Enregistrer un mouvement</button>')}</div></div></div>
+        <p class="muted tiny" style="margin-top:14px">ℹ️ Le bénéfice = revenus − dépenses (salaires et frais avancés inclus). Il est réparti selon les parts. Les apports et les frais payés avec l'argent perso sont des dettes du business envers l'associé. Ces calculs sont indicatifs : la fiscalité (dividendes, salaires, statut) est à valider avec votre comptable.</p>`;
+    },
+    after() {
+      const c = chartDefaults(), st = D.partners.map(p => ({ p, s: partnerStatus(p) }));
+      mk('c-partners', { type: 'bar', data: { labels: st.map(x => `${x.p.emoji} ${x.p.name}`), datasets: [
+        { label: 'Parts de bénéfice', data: st.map(x => x.s.dividends), backgroundColor: '#7c5cff', borderRadius: 6, borderSkipped: false },
+        { label: 'Salaires', data: st.map(x => x.s.salaries), backgroundColor: '#22d3ee', borderRadius: 6, borderSkipped: false },
+        { label: 'Remboursements', data: st.map(x => x.s.refunds), backgroundColor: '#34d399', borderRadius: 6, borderSkipped: false },
+        { label: 'Reste dû', data: st.map(x => Math.max(0, x.s.owed)), backgroundColor: 'rgba(251,191,36,.35)', borderColor: '#fbbf24', borderWidth: 1.5, borderDash: [4, 3], borderRadius: 6, borderSkipped: false },
+      ] }, options: { maintainAspectRatio: false, indexAxis: 'y', scales: { x: { stacked: true, ...moneyAxis }, y: { stacked: true, grid: { display: false } } }, plugins: { legend: { position: 'bottom' }, tooltip: { callbacks: { label: x => ` ${x.dataset.label} : ${fmt(x.raw)}` } } } } });
+      void c;
     },
   },
 
@@ -499,7 +773,15 @@ const VIEWS = {
     title: 'Réglages', sub: 'Personnalisez votre application.',
     render() {
       const rows = t => D.categories.filter(c => c.type === t).map(c => `<tr data-cat="${c.id}" style="cursor:pointer"><td><span class="tag" style="--c:${c.color}">${c.emoji} ${esc(c.name)}</span></td><td class="r muted">${c.budget ? fmt0(c.budget) + '/mois' : '—'}</td><td class="r muted small">${D.transactions.filter(x => x.category === c.name).length} op.</td></tr>`).join('');
-      return `<div class="grid">
+      const m = curMeta(), owner = m && m.owner === me.uid;
+      const spaceCard = active === 'perso' ? '' : `<div class="card w-12 space-card"><div class="card-h"><h3>🏢 Espace partagé « ${esc(m.name)} »</h3>${owner ? '<button class="link" data-act="rename-space">Renommer</button>' : ''}</div>
+        <div class="grid" style="gap:18px"><div class="w-6"><div class="p-sec" style="margin-top:0">Membres</div><div class="list" id="members"><div class="muted small">Chargement…</div></div>
+          ${owner ? `<div class="row" style="margin-top:12px"><label class="field" style="flex:1;margin:0"><span>Ajouter un membre (son email)</span><input type="email" id="inv-email" placeholder="associe@exemple.com"></label><button class="btn primary" data-act="invite" style="align-self:flex-end">Ajouter</button></div>
+          <p class="muted tiny">La personne doit déjà avoir un compte Compta (les inscriptions sont fermées : son compte est créé par invitation).</p>` : ''}</div>
+          <div class="w-6"><div class="p-sec" style="margin-top:0">Code secret de l'espace</div><div class="code-box"><code>••••-••••-••••-••••</code><button class="btn sm" data-act="show-code">Afficher</button><button class="btn sm" data-act="copy-code">Copier</button></div>
+          <p class="muted tiny">Chaque membre doit saisir ce code une fois pour déverrouiller l'espace. Il chiffre toutes les données : même le serveur ne peut pas les lire.</p>
+          <div class="row" style="justify-content:flex-start;margin-top:14px">${owner ? '<button class="btn danger" data-act="delete-space">🗑 Supprimer l\'espace</button>' : '<button class="btn danger" data-act="leave-space">Quitter l\'espace</button>'}</div></div></div></div>`;
+      return `<div class="grid">${spaceCard}
         <div class="card w-6"><div class="card-h"><h3>🏷️ Catégories de dépenses</h3><button class="link" data-act="new-cat" data-id="expense">＋ Ajouter</button></div><table><tbody>${rows('expense')}</tbody></table></div>
         <div class="card w-6"><div class="card-h"><h3>💰 Catégories de revenus</h3><button class="link" data-act="new-cat" data-id="income">＋ Ajouter</button></div><table><tbody>${rows('income')}</tbody></table>
           <div class="card-h" style="margin-top:26px"><h3>🎨 Apparence</h3></div>
@@ -508,22 +790,32 @@ const VIEWS = {
         <div class="card w-6"><div class="card-h"><h3>💾 Sauvegarde</h3></div><p class="muted small" style="margin-top:0">Vos données sont synchronisées en ligne et chiffrées. Gardez aussi une copie locale de temps en temps.</p>
           <div class="row" style="justify-content:flex-start"><button class="btn" data-act="export">⬇ Exporter (chiffré)</button><label class="btn">⬆ Importer<input type="file" id="s-import" accept=".json" hidden></label><button class="btn" data-act="csv">⬇ CSV (Excel)</button></div></div>
         <div class="card w-6"><div class="card-h"><h3>🔐 Sécurité</h3></div>
-          <label class="field"><span>Nouveau mot de passe (10 caractères min.)</span><input type="password" id="s-pass" minlength="10" autocomplete="new-password"></label>
+          ${active === 'perso' ? `<label class="field"><span>Nouveau mot de passe (10 caractères min.)</span><input type="password" id="s-pass" minlength="10" autocomplete="new-password"></label>
           <label class="field"><span>Confirmer</span><input type="password" id="s-pass2" autocomplete="new-password"></label>
-          <button class="btn" data-act="change-pass">Changer le mot de passe</button>
+          <button class="btn" data-act="change-pass">Changer le mot de passe</button>` : '<p class="muted small" style="margin-top:0">Le mot de passe de votre compte se change depuis votre espace 👤 Personnel.</p>'}
           <p class="muted tiny">Déconnexion automatique après 15 minutes d'inactivité. ⚠ Sans votre mot de passe, les données ne peuvent pas être récupérées.</p></div>
         <div class="card w-12"><div class="card-h"><h3>🧪 Données</h3></div><div class="row" style="justify-content:flex-start"><button class="btn" data-act="demo">✨ Charger des données d'exemple</button><button class="btn danger" data-act="wipe">🗑 Tout effacer</button></div></div>
       </div>`;
     },
     after() {
-      $('#s-theme').value = D.theme; $('#s-cur').value = D.currency;
-      $('#s-theme').onchange = e => { D.theme = e.target.value; document.documentElement.dataset.theme = D.theme; commit(); };
+      $('#s-theme').value = document.documentElement.dataset.theme; $('#s-cur').value = D.currency;
+      $('#s-theme').onchange = e => { localStorage.setItem('compta:theme', e.target.value); document.documentElement.dataset.theme = e.target.value; render(); };
       $('#s-cur').onchange = e => { D.currency = e.target.value; commit('Devise mise à jour'); };
       $('#s-import').onchange = async e => {
         const file = e.target.files[0]; if (!file) return;
-        try { const data = await Vault.importRecord(session, pass, await file.text()); if (!confirm('Remplacer toutes les données actuelles par celles du fichier ?')) return; D = migrate(data); commit('✅ Données importées'); }
-        catch { toast('Import impossible : fichier invalide ou chiffré avec un autre mot de passe.'); }
+        const text = await file.text();
+        const secrets = [pass, ...Object.values(personal.D.spaceCodes || {})];
+        let data = null; for (const s of secrets) { try { data = await Vault.importRecord(s, text); break; } catch {} }
+        if (!data) { const s = prompt('Fichier chiffré avec un autre mot de passe ou code. Saisissez-le :'); if (s) try { data = await Vault.importRecord(s, text); } catch {} }
+        if (!data) return toast('Import impossible : fichier invalide ou secret incorrect.');
+        if (!confirm('Remplacer toutes les données de cet espace par celles du fichier ?')) return;
+        const keep = active === 'perso' ? { spaceCodes: { ...(data.spaceCodes || {}), ...(D.spaceCodes || {}) } } : {};
+        D = migrate(Object.assign(data, keep)); (active === 'perso' ? personal : opened[active]).D = D; commit('✅ Données importées');
       };
+      if (active !== 'perso') Vault.members(active).then(list => {
+        const el = $('#members'); if (!el) return;
+        el.innerHTML = list.map(x => `<div class="item" style="cursor:default"><div class="bubble" style="--c:${x.role === 'owner' ? '#7c5cff' : '#22d3ee'}">${x.role === 'owner' ? '👑' : '👤'}</div><div class="main"><div class="t">${esc(x.email || '?')}${x.user_id === me.uid ? ' <span class="faint">(vous)</span>' : ''}</div><div class="s">${x.role === 'owner' ? 'Créateur' : 'Membre'}</div></div>${curMeta().owner === me.uid && x.user_id !== me.uid ? `<button class="btn sm ghost" data-act="rm-member" data-id="${x.user_id}">Retirer</button>` : ''}</div>`).join('');
+      }).catch(e => { const el = $('#members'); if (el) el.textContent = e.message; });
     },
   },
 };
@@ -538,19 +830,66 @@ const ACTIONS = {
   'w-hide': t => { D.widgets.find(w => w.type === t).on = false; render(); persist(); },
   'w-show': t => { const w = D.widgets.find(w => w.type === t); w.on = true; D.widgets.splice(D.widgets.indexOf(w), 1); D.widgets.push(w); render(); persist(); },
   'w-size': t => { const w = D.widgets.find(w => w.type === t), cur = w.w || WIDGETS[t].w, s = [4, 6, 8, 12]; w.w = s[(s.indexOf(cur) + 1) % s.length]; render(); persist(); },
-  'w-reset': () => { D.widgets = DEFAULT_WIDGETS.map(type => ({ type, on: true })); migrate(D); render(); persist(); },
+  'w-reset': () => { D.widgets = (isBiz() ? ['kpis', 'partners', 'flow', 'accounts', 'categories', 'formulas', 'balance', 'recent'] : DEFAULT_WIDGETS).map(type => ({ type, on: true })); migrate(D); render(); persist(); },
   'pay-sub': id => { const s = D.subscriptions.find(x => x.id === id); if (!s.accountId || !acc(s.accountId)) return subForm(s);
     D.transactions.push({ id: uid(), type: 'expense', date: s.next, label: s.name, category: s.category, amount: s.amount, accountId: s.accountId, subId: s.id }); s.next = FREQ[s.freq][2](s.next); commit(`✓ ${s.name} enregistré`); },
   'toggle-sub': (id, el) => { D.subscriptions.find(x => x.id === id).active = el.checked; commit(); },
   'goal-add': id => { const g = D.goals.find(x => x.id === id); openForm({ title: `Alimenter « ${g.name} »`, icon: g.emoji, fields: [{ name: 'amount', label: 'Montant à ajouter (négatif pour retirer)', type: 'number', big: true, required: true }], values: {}, onSave: v => { g.saved = (g.saved || 0) + v.amount; commit(v.amount >= 0 ? '🐷 Bien joué !' : 'Retrait enregistré'); } }); },
-  export: async () => { const blob = new Blob([await Vault.exportRecord(session)], { type: 'application/json' }); download(blob, `compta-sauvegarde-${todayStr()}.json`); },
+  /* ----- Associés ----- */
+  pper: k => { D.pPeriod = k; render(); persist(); },
+  'new-pmove': () => txForm(null, 'partner'),
+  pmove: id => txForm(null, 'partner', { partnerId: id, kind: 'apport' }),
+  'pay-share': id => txForm(null, 'partner', { partnerId: id, kind: 'dividende', amount: Math.round(partnerStatus(D.partners.find(p => p.id === id)).toCollect * 100) / 100 }),
+  refund: id => txForm(null, 'partner', { partnerId: id, kind: 'remboursement', amount: Math.round(partnerStatus(D.partners.find(p => p.id === id)).toRefund * 100) / 100 }),
+  'settle-all': () => {
+    const due = D.partners.map(p => ({ p, s: partnerStatus(p) })).filter(x => x.s.owed > 0.005);
+    openForm({ title: 'Tout verser', icon: '⚖️', saveLabel: 'Enregistrer les versements', values: { accountId: D.accounts[0].id, date: todayStr() },
+      fields: [{ type: 'html', html: () => `<div class="list" style="margin-bottom:14px">${due.map(({ p, s }) => `<div class="item" style="cursor:default"><div class="bubble" style="--c:${p.color}">${p.emoji}</div><div class="main"><div class="t">${esc(p.name)}</div><div class="s">${s.toCollect > 0.005 ? `part ${fmt(s.toCollect)}` : ''} ${s.toRefund > 0.005 ? `· remb. ${fmt(s.toRefund)}` : ''}</div></div><div class="amt">${fmt(s.owed)}</div></div>`).join('')}</div>` },
+        { type: 'row', fields: [{ name: 'date', label: 'Date', type: 'date', required: true }, { name: 'accountId', label: 'Depuis le compte', type: 'select', options: accOpts() }] }],
+      onSave(v) {
+        due.forEach(({ p, s }) => {
+          if (s.toCollect > 0.005) D.transactions.push({ id: uid(), type: 'partner', kind: 'dividende', partnerId: p.id, accountId: v.accountId, amount: Math.round(s.toCollect * 100) / 100, date: v.date, label: `Part de bénéfice — ${p.name}`, note: '' });
+          if (s.toRefund > 0.005) D.transactions.push({ id: uid(), type: 'partner', kind: 'remboursement', partnerId: p.id, accountId: v.accountId, amount: Math.round(s.toRefund * 100) / 100, date: v.date, label: `Remboursement — ${p.name}`, note: '' });
+        });
+        commit('⚖️ Versements enregistrés');
+      } });
+  },
+  'pay-salaries': () => {
+    const list = D.partners.filter(p => p.salary > 0).map(p => ({ p, left: p.salary - sum(txOf(curMonth, 'expense').filter(t => t.toPartner === p.id), t => t.amount) })).filter(x => x.left > 0.005);
+    if (!list.length) return toast('Les salaires du mois sont déjà versés ✓');
+    if (!confirm(`Enregistrer ${list.map(x => `${x.p.name} : ${fmt(x.left)}`).join(', ')} depuis « ${D.accounts[0].name} » ?`)) return;
+    const date = curMonth === todayStr().slice(0, 7) ? todayStr() : curMonth + '-28';
+    list.forEach(({ p, left }) => D.transactions.push({ id: uid(), type: 'expense', category: D.categories.some(c => c.name === 'Salaires') ? 'Salaires' : 'Autre', label: `Salaire ${p.name}`, amount: Math.round(left * 100) / 100, accountId: D.accounts[0].id, toPartner: p.id, date, note: '' }));
+    commit('🧑‍💼 Salaires enregistrés');
+  },
+  'edit-partners': () => partnersForm(),
+  /* ----- Espaces ----- */
+  'space-menu': () => spaceMenu(),
+  invite: async () => {
+    const email = $('#inv-email').value.trim(); if (!email) return;
+    try { await Vault.addMember(active, email); $('#inv-email').value = ''; toast(`✅ ${email} a accès à l'espace. Transmettez-lui le code secret.`); render(); }
+    catch (e) { toast('⚠️ ' + e.message); }
+  },
+  'rm-member': async (userId) => { if (!confirm('Retirer ce membre de l\'espace ?')) return; try { await Vault.removeMember(active, userId); toast('Membre retiré'); render(); } catch (e) { toast('⚠️ ' + e.message); } },
+  'show-code': (_, el) => { const c = personal.D.spaceCodes?.[active]; el.closest('.code-box').querySelector('code').textContent = c || '—'; },
+  'copy-code': async () => { const c = personal.D.spaceCodes?.[active]; try { await navigator.clipboard.writeText(c); toast('📋 Code copié'); } catch { toast(c); } },
+  'rename-space': () => { const m = curMeta(); openForm({ title: "Renommer l'espace", icon: '🏢', values: { name: m.name }, fields: [{ name: 'name', label: 'Nom', required: true }], onSave(v) { Vault.renameSpace(m.id, v.name.trim()).then(() => { m.name = v.name.trim(); renderSwitcher(); render(); toast('Renommé'); }).catch(e => toast('⚠️ ' + e.message)); } }); },
+  'leave-space': async () => { if (!confirm('Quitter cet espace ? Vous n\'y aurez plus accès.')) return; try { await flush(); await Vault.removeMember(active, me.uid); const id = active; spaceList = spaceList.filter(s => s.id !== id); delete opened[id]; delete personal.D.spaceCodes?.[id]; await switchSpace('perso'); persist(); } catch (e) { toast('⚠️ ' + e.message); } },
+  'delete-space': async () => { const m = curMeta(); if (prompt(`Suppression DÉFINITIVE de « ${m.name} » et de toutes ses données, pour tous les membres. Tapez le nom de l'espace pour confirmer :`) !== m.name) return; try { await Vault.deleteSpace(m.id); spaceList = spaceList.filter(s => s.id !== m.id); delete opened[m.id]; delete personal.D.spaceCodes?.[m.id]; pending = null; clearTimeout(saveTimer); await switchSpace('perso'); persist(); toast('Espace supprimé'); } catch (e) { toast('⚠️ ' + e.message); } },
+  export: async () => { const blob = new Blob([await Vault.exportRecord(curStore())], { type: 'application/json' }); download(blob, `compta-${active === 'perso' ? 'perso' : curMeta().name}-${todayStr()}.json`); },
   csv: () => {
     const rows = [['Date', 'Type', 'Libellé', 'Catégorie', 'Compte', 'Vers compte', 'Montant', 'Note']].concat([...D.transactions].sort((a, b) => a.date.localeCompare(b.date)).map(t => [t.date, { income: 'Revenu', expense: 'Dépense', transfer: 'Virement' }[t.type], t.label, t.category || '', acc(t.accountId)?.name || '', acc(t.toAccountId)?.name || '', (t.type === 'expense' ? -t.amount : t.amount).toString().replace('.', ','), t.note || '']));
     download(new Blob(['﻿' + rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(';')).join('\r\n')], { type: 'text/csv' }), `compta-operations-${todayStr()}.csv`);
   },
   'change-pass': async () => { const p = $('#s-pass').value; if (p.length < 10) return toast('10 caractères minimum.'); if (p !== $('#s-pass2').value) return toast('Les mots de passe ne correspondent pas.');
-    try { setSync('saving'); session = await Vault.changePassword(session, p, D); pass = p; setSync('ok'); $('#s-pass').value = $('#s-pass2').value = ''; toast('🔐 Mot de passe changé'); } catch (e) { setSync('err'); toast(e.message); } },
-  wipe: () => { if (!confirm('Effacer TOUTES vos données (comptes, opérations, abonnements, objectifs) ? Action irréversible.')) return; const keep = { currency: D.currency, theme: D.theme }; D = Object.assign(emptyData(), keep); commit('Données effacées'); },
+    try { setSync('saving'); await flush(); await Vault.changePassword(personal.store, p, personal.D); pass = p; setSync('ok'); $('#s-pass').value = $('#s-pass2').value = ''; toast('🔐 Mot de passe changé'); } catch (e) { setSync('err'); toast(e.message); } },
+  wipe: () => {
+    if (!confirm(`Effacer TOUTES les données de ${active === 'perso' ? 'votre espace personnel' : `l'espace « ${curMeta().name} » (pour tous les membres)`} ? Action irréversible.`)) return;
+    const keep = { currency: D.currency, spaceCodes: D.spaceCodes };
+    const fresh = isBiz() ? emptyBusiness(D.partners.map(p => p.name)) : emptyData();
+    D = Object.assign(fresh, keep); if (!D.spaceCodes) delete D.spaceCodes;
+    (active === 'perso' ? personal : opened[active]).D = D; commit('Données effacées');
+  },
   demo: () => { if ((D.accounts.length || D.transactions.length) && !confirm("Ajouter des données d'exemple à vos données actuelles ?")) return; loadDemo(); commit("✨ Données d'exemple ajoutées"); },
 };
 function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
@@ -603,35 +942,54 @@ const catOpts = type => D.categories.filter(c => c.type === type).map(c => [c.na
 const accOpts = () => D.accounts.map(a => [a.id, `${a.emoji} ${a.name}`]);
 const needAccount = () => { if (D.accounts.length) return false; toast("🏦 Créez d'abord un compte"); accountForm(); return true; };
 
-function txForm(t, type) {
+function txForm(t, type, preset = {}) {
   if (needAccount()) return;
-  const isNew = !t; t = t ? { ...t } : { type: type || 'expense', date: todayStr(), accountId: D.accounts[0].id, toAccountId: D.accounts[1]?.id || D.accounts[0].id, amount: '' };
+  const isNew = !t, biz = isBiz(), orig = t;
+  t = t ? { ...t } : { type: type || 'expense', date: todayStr(), accountId: D.accounts[0].id, toAccountId: D.accounts[1]?.id || D.accounts[0].id, amount: '', partnerId: D.partners?.[0]?.id, kind: 'dividende', ...preset };
+  if (t.type === 'expense' && t.toPartner) Object.assign(t, { type: 'partner', kind: 'salaire', partnerId: t.toPartner });
+  t.payFrom = t.paidBy ? 'p:' + t.paidBy : t.accountId;
   if (!t.category) t.category = catOpts(t.type === 'income' ? 'income' : 'expense')[0]?.[0];
   const labels = [...new Set(D.transactions.map(x => x.label))].slice(-200);
+  const payOpts = [...accOpts(), ...(biz ? D.partners.map(p => ['p:' + p.id, `${p.emoji} Avancé par ${p.name} (argent perso, à rembourser)`]) : [])];
   openForm({ title: isNew ? 'Nouvelle opération' : "Modifier l'opération", icon: '🧾', values: t,
     fields: [
-      { name: 'type', type: 'seg', options: [['expense', '↘ Dépense'], ['income', '↗ Revenu'], ['transfer', '🔁 Virement']] },
+      { name: 'type', type: 'seg', options: [['expense', '↘ Dépense'], ['income', '↗ Revenu'], ['transfer', '🔁 Virement'], ...(biz ? [['partner', '🤝 Associé']] : [])] },
+      { name: 'kind', label: 'Type de mouvement', type: 'select', options: Object.entries(PKIND).map(([k, v]) => [k, `${v[1]} ${v[0]} — ${v[2]}`]), show: "v.type==='partner'" },
+      { name: 'partnerId', label: 'Associé', type: 'select', options: (D.partners || []).map(p => [p.id, `${p.emoji} ${p.name}`]), show: "v.type==='partner'" },
       { name: 'amount', label: 'Montant', type: 'number', big: true, required: true, placeholder: '0,00' },
-      { name: 'label', label: 'Libellé', required: true, placeholder: 'Ex. : Courses Carrefour', list: labels },
-      { type: 'row', fields: [{ name: 'date', label: 'Date', type: 'date', required: true }, { name: 'accountId', label: 'Compte', type: 'select', options: accOpts() }] },
+      { name: 'label', label: 'Libellé', required: true, placeholder: biz ? 'Ex. : Commande fournisseur, Pub Meta…' : 'Ex. : Courses Carrefour', list: labels, show: "v.type!=='partner'" },
+      { type: 'row', fields: [{ name: 'date', label: 'Date', type: 'date', required: true },
+        { name: 'payFrom', label: 'Payé avec', type: 'select', options: payOpts, show: "v.type==='expense'" },
+        { name: 'accountId', label: 'Compte', type: 'select', options: accOpts(), show: "v.type!=='expense'" }] },
       { name: 'toAccountId', label: 'Vers le compte', type: 'select', options: accOpts(), show: "v.type==='transfer'" },
-      { name: 'category', label: 'Catégorie', type: 'select', options: catOpts('expense'), show: "v.type!=='transfer'" },
+      { name: 'category', label: 'Catégorie', type: 'select', options: catOpts('expense'), show: "v.type==='expense'||v.type==='income'" },
       { name: 'note', label: 'Note (optionnel)', placeholder: '…' },
     ],
     onChange(v, form) { // met à jour la liste des catégories selon le type, et devine la catégorie à partir du libellé
       const sel = form.elements.category, want = v.type === 'income' ? 'income' : 'expense';
       if (sel.dataset.t !== want) { const cur = sel.value; sel.innerHTML = catOpts(want).map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join(''); sel.dataset.t = want; if ([...sel.options].some(o => o.value === cur)) sel.value = cur; }
-      if (isNew && document.activeElement === form.elements.label) { const prev = [...D.transactions].reverse().find(x => x.label.toLowerCase() === v.label.toLowerCase() && x.type === v.type); if (prev) { sel.value = prev.category; form.elements.accountId.value = prev.accountId; } }
+      if (isNew && document.activeElement === form.elements.label) { const prev = [...D.transactions].reverse().find(x => x.label.toLowerCase() === v.label.toLowerCase() && x.type === v.type); if (prev) { sel.value = prev.category; if (prev.accountId) { form.elements.accountId.value = prev.accountId; form.elements.payFrom.value = prev.paidBy ? 'p:' + prev.paidBy : prev.accountId; } } }
     },
     onSave(v) {
       if (!(v.amount > 0)) return 'Le montant doit être supérieur à 0.';
       if (v.type === 'transfer' && v.accountId === v.toAccountId) return 'Choisissez deux comptes différents.';
-      const rec = { type: v.type, amount: Math.round(v.amount * 100) / 100, label: v.label.trim(), date: v.date, accountId: v.accountId, note: v.note.trim(), category: v.type === 'transfer' ? '' : v.category, toAccountId: v.type === 'transfer' ? v.toAccountId : undefined };
-      if (isNew) D.transactions.push({ id: uid(), ...rec }); else Object.assign(D.transactions.find(x => x.id === t.id), rec);
+      const amount = Math.round(v.amount * 100) / 100, base = { amount, date: v.date, note: v.note.trim() };
+      let rec;
+      if (v.type === 'partner') {
+        const p = D.partners.find(x => x.id === v.partnerId);
+        if (v.kind === 'salaire') rec = { ...base, type: 'expense', category: D.categories.some(c => c.name === 'Salaires') ? 'Salaires' : v.category, label: `Salaire ${p.name}`, accountId: v.accountId, toPartner: p.id };
+        else rec = { ...base, type: 'partner', kind: v.kind, partnerId: p.id, accountId: v.accountId, label: `${PKIND[v.kind][0]} — ${p.name}` };
+      } else if (v.type === 'expense') {
+        const paidBy = v.payFrom.startsWith('p:') ? v.payFrom.slice(2) : undefined;
+        rec = { ...base, type: 'expense', label: v.label.trim(), category: v.category, accountId: paidBy ? '' : v.payFrom, paidBy };
+      } else rec = { ...base, type: v.type, label: v.label.trim(), accountId: v.accountId, category: v.type === 'transfer' ? '' : v.category, toAccountId: v.type === 'transfer' ? v.toAccountId : undefined };
+      Object.keys(rec).forEach(k => rec[k] === undefined && delete rec[k]);
+      if (isNew) D.transactions.push({ id: uid(), ...rec });
+      else { const i = D.transactions.findIndex(x => x.id === orig.id); D.transactions[i] = { id: orig.id, ...rec }; }
       if (isNew && v.date.slice(0, 7) !== curMonth && view !== 'dashboard') curMonth = v.date.slice(0, 7);
       commit(isNew ? '✅ Opération ajoutée' : '✅ Opération modifiée');
     },
-    onDelete: isNew ? null : () => { D.transactions = D.transactions.filter(x => x.id !== t.id); commit('Opération supprimée'); },
+    onDelete: isNew ? null : () => { D.transactions = D.transactions.filter(x => x.id !== orig.id); commit('Opération supprimée'); },
   });
   const sel = $('#modal-form').elements.category; sel.dataset.t = 'expense'; $('#modal-form').dispatchEvent(new Event('input')); if (t.category) sel.value = t.category;
 }
@@ -732,7 +1090,42 @@ function formulaForm(f) {
 /* =====================================================================
    Données d'exemple
    ===================================================================== */
+function loadDemoBiz() {
+  const a = D.accounts[0], today = todayStr(), P = D.partners;
+  const r = (x, y) => Math.round((x + Math.random() * (y - x)) * 100) / 100;
+  const T = (date, type, label, category, amount, extra = {}) => D.transactions.push({ id: uid(), date, type, label, category, amount: Math.round(amount * 100) / 100, accountId: a.id, note: '', ...extra });
+  const start = shiftMonth(today.slice(0, 7), -5);
+  P.forEach((p, i) => T(`${start}-02`, 'partner', `Apport — ${p.name}`, '', 1000 + i * 250, { kind: 'apport', partnerId: p.id }));
+  for (let i = 5; i >= 0; i--) {
+    const ym = shiftMonth(today.slice(0, 7), -i), day = n => `${ym}-${pad(n)}`, ok = n => day(n) <= today, g = 6 - i;
+    [6, 13, 20, 27].forEach(d => ok(d) && T(day(d), 'income', 'Ventes boutique', 'Ventes', r(600, 1400) * g / 3));
+    if (ok(4)) T(day(4), 'expense', 'Commande fournisseur', 'Achats marchandises', r(500, 900) * g / 3);
+    [5, 15, 25].forEach(d => ok(d) && T(day(d), 'expense', 'Pub Meta', 'Publicité', r(150, 380) * g / 3));
+    if (ok(11)) T(day(11), 'expense', 'Expéditions', 'Livraison & logistique', r(120, 300));
+    if (ok(1)) T(day(1), 'expense', 'Shopify', 'Logiciels & abonnements', 39);
+    if (ok(28)) T(day(28), 'expense', 'Frais Stripe', 'Frais de paiement', r(40, 90));
+    if (ok(17) && i % 2 === 0) T(day(17), 'expense', 'Échantillons', 'Achats marchandises', r(60, 180), { accountId: '', paidBy: P[i % P.length].id });
+  }
+  if (P[1]) T(`${shiftMonth(today.slice(0, 7), -1)}-28`, 'partner', `Part de bénéfice — ${P[1].name}`, '', 400, { kind: 'dividende', partnerId: P[1].id });
+}
+function partnersForm() {
+  const vals = {}; D.partners.forEach((p, i) => Object.assign(vals, { ['n' + i]: p.name, ['p' + i]: p.parts, ['s' + i]: p.salary || '', ['e' + i]: p.emoji }));
+  openForm({ title: 'Associés & répartition', icon: '🤝', values: { ...vals, add: '' },
+    fields: [
+      { type: 'html', html: () => `<p class="hint" style="margin-top:0">Les bénéfices sont répartis au prorata des <b>parts</b>. 1 / 1 / 1 = trois tiers égaux. Mettez 2 / 1 / 1 pour 50 % / 25 % / 25 %.</p>` },
+      ...D.partners.map((p, i) => ({ type: 'row', fields: [{ name: 'e' + i, label: '', placeholder: '🙂' }, { name: 'n' + i, label: 'Nom', required: true }, { name: 'p' + i, label: 'Parts', type: 'number' }, { name: 's' + i, label: 'Salaire / mois', type: 'number', placeholder: '0' }] })),
+      { name: 'add', label: 'Ajouter un associé (nom)', placeholder: 'Laisser vide pour ne rien ajouter' },
+      { type: 'html', html: () => `<p class="muted tiny">Pour retirer un associé, mettez ses parts à 0 (son historique est conservé).</p>` },
+    ],
+    onSave(v) {
+      if (!D.partners.some((p, i) => v['p' + i] > 0) && !v.add.trim()) return 'Au moins un associé doit avoir des parts.';
+      D.partners.forEach((p, i) => Object.assign(p, { name: v['n' + i].trim(), parts: Math.max(0, +v['p' + i] || 0), salary: Math.max(0, +v['s' + i] || 0), emoji: v['e' + i].trim() || p.emoji }));
+      if (v.add.trim()) D.partners.push({ id: uid(), name: v.add.trim(), parts: 1, salary: 0, emoji: PARTNER_EMOJI[D.partners.length % 6], color: COLORS[D.partners.length % COLORS.length] });
+      commit('✅ Associés mis à jour');
+    } });
+}
 function loadDemo() {
+  if (isBiz()) return loadDemoBiz();
   const c = { id: uid(), name: 'Compte courant', kind: 'Courant', initial: 1200, emoji: '💳', color: '#7c5cff' };
   const e = { id: uid(), name: 'Livret A', kind: 'Livret', initial: 5000, emoji: '🐷', color: '#34d399' };
   const p = { id: uid(), name: 'PEA', kind: 'Investissement', initial: 3000, emoji: '📈', color: '#fbbf24' };

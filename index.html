@@ -19,14 +19,27 @@
 <section id="auth" class="auth">
   <div class="auth-card">
     <div class="logo big">€</div>
-    <h1>Bon retour 👋</h1>
-    <p class="muted">Connectez-vous à votre espace financier.</p>
-    <form id="auth-form" autocomplete="on">
+    <div data-auth="login"><h1>Bon retour 👋</h1><p class="muted">Connectez-vous à votre espace financier.</p></div>
+    <div data-auth="setpass" class="hidden"><h1>Choisissez votre mot de passe 🔑</h1></div>
+    <div data-auth="reset" class="hidden"><h1>Mot de passe réinitialisé</h1>
+      <p class="muted">Vos données <b>personnelles</b> étaient chiffrées avec votre ancien mot de passe : elles ne peuvent pas être déchiffrées avec le nouveau.</p>
+      <p class="muted">Vos <b>espaces partagés</b> (business) ne sont pas touchés : ils se déverrouillent avec leur code secret.</p>
+      <p class="muted">Si vous retrouvez l'ancien mot de passe, annulez et reconnectez-vous avec. Sinon, repartez d'un espace perso vierge.</p>
+      <div class="row"><button class="btn" id="reset-no" type="button">Annuler</button><button class="btn primary" id="reset-yes" type="button">Repartir de zéro (perso)</button></div></div>
+    <p id="auth-info" class="info"></p>
+    <form id="auth-form" autocomplete="on" data-auth="login">
       <label class="field"><span>Email</span><input id="auth-user" type="email" required autocomplete="username" placeholder="vous@exemple.com"></label>
       <label class="field"><span>Mot de passe</span><input id="auth-pass" type="password" required minlength="6" autocomplete="current-password" placeholder="••••••••"></label>
-      <p id="auth-error" class="error"></p>
       <button class="btn primary block" id="auth-submit"><span>Se connecter</span></button>
+      <button class="link forgot" id="auth-forgot" type="button">Mot de passe oublié ?</button>
     </form>
+    <form id="setpass-form" data-auth="setpass" class="hidden">
+      <input type="email" autocomplete="username" hidden>
+      <label class="field"><span>Nouveau mot de passe (10 caractères min.)</span><input id="sp-pass" type="password" required minlength="10" autocomplete="new-password"></label>
+      <label class="field"><span>Confirmer</span><input id="sp-pass2" type="password" required autocomplete="new-password"></label>
+      <button class="btn primary block"><span>Valider et entrer</span></button>
+    </form>
+    <p id="auth-error" class="error"></p>
     <p class="tiny muted lock">🔒 Chiffrement de bout en bout : vos données sont illisibles sans votre mot de passe, même pour le serveur.</p>
   </div>
 </section>
@@ -35,6 +48,7 @@
 <div id="app" class="hidden">
   <aside class="sidebar">
     <div class="brand"><span class="logo">€</span><b>Compta</b></div>
+    <div id="space-switch" class="space-switch"></div>
     <nav id="nav"></nav>
     <div class="side-foot">
       <div class="sync" id="sync"></div>
@@ -45,6 +59,7 @@
   <main>
     <header class="topbar">
       <div>
+        <div id="space-switch-m" class="space-switch mobile-only"></div>
         <h1 id="view-title"></h1>
         <p class="muted" id="view-sub"></p>
       </div>
