@@ -19,7 +19,24 @@ const FREQ = { weekly: ['Hebdomadaire', 52 / 12, d => addDays(d, 7)], monthly: [
 function addDays(s, n) { const d = new Date(s); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }
 function addMonths(s, n) { const d = new Date(s); const day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + n); d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); return d.toISOString().slice(0, 10); }
 
-async function persist() { await Vault.save(session, D); }
+async function persist() {
+  setSync('saving');
+  try { await Vault.save(session, D); setSync('ok'); }
+  catch (e) { setSync('err'); toast(e.message); }
+}
+function setSync(st) {
+  const el = $('#sync'); if (!el) return;
+  el.className = 'sync ' + st;
+  el.textContent = { saving: 'Synchronisation…', ok: 'Synchronisé', err: 'Hors ligne / erreur' }[st];
+}
+// Récupère les modifications faites depuis un autre appareil quand on revient sur l'onglet.
+async function pull() {
+  if (!session || $('#modal').open) return;
+  try { const d = await Vault.pullIfNewer(session); if (d) { D = d; render(); toast('Données mises à jour depuis un autre appareil.'); } setSync('ok'); }
+  catch { setSync('err'); }
+}
+document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && pull());
+setInterval(pull, 60000);
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('show'), 2200); }
 
 // ================== Authentification ==================
@@ -41,20 +58,19 @@ $('#auth-form').onsubmit = async e => {
   try {
     if (signup) {
       if (p !== $('#auth-pass2').value) throw new Error('Les mots de passe ne correspondent pas.');
-      if (Vault.exists(u)) throw new Error('Cet identifiant existe déjà sur cet appareil.');
       D = emptyData();
       session = await Vault.create(u, p, D);
     } else {
-      const r = await Vault.open(u, p); session = r.session; D = r.data;
+      const r = await Vault.open(u, p, emptyData); session = r.session; D = r.data;
     }
     pass = p;
-    sessionStorage.setItem('compta:last', u);
+    localStorage.setItem('compta:last', u);
     enterApp();
   } catch (ex) { err.textContent = ex.message; }
   finally { $('#auth-submit').disabled = false; }
 };
-$('#logout').onclick = () => { session = pass = D = null; location.reload(); };
-if (sessionStorage.getItem('compta:last')) $('#auth-user').value = sessionStorage.getItem('compta:last');
+$('#logout').onclick = async () => { session = pass = D = null; try { await Vault.signOut(); } catch {} location.reload(); };
+if (localStorage.getItem('compta:last')) $('#auth-user').value = localStorage.getItem('compta:last');
 
 // Verrouillage automatique après 15 min d'inactivité
 let idle; const resetIdle = () => { clearTimeout(idle); idle = setTimeout(() => session && $('#logout').click(), 15 * 60 * 1000); };
@@ -62,7 +78,7 @@ let idle; const resetIdle = () => { clearTimeout(idle); idle = setTimeout(() => 
 
 function enterApp() {
   $('#auth').classList.add('hidden'); $('#app').classList.remove('hidden');
-  $('#who').textContent = session.user; resetIdle(); render();
+  $('#who').textContent = session.user; setSync('ok'); resetIdle(); render();
 }
 
 // ================== Navigation ==================
@@ -239,8 +255,8 @@ window.del = async (kind, id) => {
 };
 
 // ================== Sauvegarde / mot de passe ==================
-$('#s-export').onclick = () => {
-  const blob = new Blob([Vault.exportRecord(session.user)], { type: 'application/json' });
+$('#s-export').onclick = async () => {
+  const blob = new Blob([await Vault.exportRecord(session)], { type: 'application/json' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `compta-${session.user}-${today()}.json`; a.click();
 };
 $('#s-import').onchange = async e => {
@@ -251,7 +267,8 @@ $('#s-import').onchange = async e => {
 };
 $('#s-changepass').onclick = async () => {
   const p = $('#s-newpass').value; if (p.length < 6) return toast('6 caractères minimum.');
-  session = await Vault.create(session.user, p, D); pass = p; $('#s-newpass').value = ''; toast('Mot de passe changé.');
+  try { session = await Vault.changePassword(session, p, D); pass = p; $('#s-newpass').value = ''; toast('Mot de passe changé.'); }
+  catch (e) { toast(e.message); }
 };
 $('#s-wipe').onclick = async () => { if (!confirm('Effacer toutes les données de ce compte ? Action irréversible.')) return; const c = D.currency; D = emptyData(); D.currency = c; await persist(); render(); toast('Données effacées.'); };
 $('#s-demo').onclick = async () => {

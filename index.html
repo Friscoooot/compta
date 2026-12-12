@@ -6,6 +6,7 @@
 <title>Compta — Mes finances</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>€</text></svg>">
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -17,14 +18,14 @@
     <h1>Compta</h1>
     <p class="muted" id="auth-sub">Connectez-vous à votre espace.</p>
     <form id="auth-form" autocomplete="on">
-      <label>Identifiant<input id="auth-user" required autocomplete="username"></label>
+      <label>Email<input id="auth-user" type="email" required autocomplete="username"></label>
       <label>Mot de passe<input id="auth-pass" type="password" required minlength="6" autocomplete="current-password"></label>
       <label id="auth-pass2-wrap" class="hidden">Confirmer le mot de passe<input id="auth-pass2" type="password" minlength="6" autocomplete="new-password"></label>
       <p id="auth-error" class="error"></p>
       <button class="btn primary" id="auth-submit">Se connecter</button>
     </form>
     <button class="link" id="auth-toggle">Créer un compte</button>
-    <p class="tiny muted">Vos données sont chiffrées (AES‑256) avec votre mot de passe et ne quittent jamais votre navigateur. Sans le mot de passe, elles sont illisibles.</p>
+    <p class="tiny muted">Vos données sont synchronisées entre vos appareils et chiffrées de bout en bout (AES‑256) avec votre mot de passe : le serveur ne stocke que des données illisibles.</p>
   </div>
 </section>
 
@@ -39,7 +40,7 @@
       <button data-tab="subscriptions">Abonnements</button>
       <button data-tab="settings">Réglages</button>
     </nav>
-    <div class="user"><span id="who"></span><button class="btn ghost sm" id="logout">Déconnexion</button></div>
+    <div class="user"><span id="sync" class="sync"></span><span id="who"></span><button class="btn ghost sm" id="logout">Déconnexion</button></div>
   </header>
 
   <main>
@@ -124,7 +125,7 @@
         </div>
         <div class="card">
           <h2>Sauvegarde</h2>
-          <p class="muted tiny">Les données sont stockées dans ce navigateur. Exportez un fichier chiffré pour les sauvegarder ou les transférer vers un autre appareil (même identifiant et mot de passe).</p>
+          <p class="muted tiny">Les données sont synchronisées en ligne automatiquement. Vous pouvez aussi exporter une copie chiffrée en local, par sécurité.</p>
           <div class="row"><button class="btn" id="s-export">Exporter (chiffré)</button><label class="btn">Importer<input type="file" id="s-import" accept=".json" hidden></label></div>
           <h2 class="mt">Mot de passe</h2>
           <label>Nouveau mot de passe<input type="password" id="s-newpass" minlength="6" autocomplete="new-password"></label>

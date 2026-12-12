@@ -47,6 +47,9 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 nav { display: flex; gap: 4px; flex: 1; overflow-x: auto; }
 nav button { background: none; border: 0; padding: 8px 12px; border-radius: 8px; color: var(--muted); font: inherit; font-weight: 500; cursor: pointer; white-space: nowrap; }
 nav button.active { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
+.sync { font-size: 12px; display: inline-flex; align-items: center; gap: 6px; }
+.sync::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.sync.ok::before { background: var(--pos); } .sync.err::before { background: var(--neg); } .sync.saving::before { background: #f59e0b; }
 .user { display: flex; align-items: center; gap: 10px; color: var(--muted); }
 main { max-width: 1240px; margin: 0 auto; padding: 24px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; overflow-x: auto; }
