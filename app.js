@@ -26,6 +26,7 @@ function relDay(s) { const n = daysUntil(s); return n === 0 ? "aujourd'hui" : n 
 /* ---------- Formats ---------- */
 const fmt = (n, opts = {}) => new Intl.NumberFormat('fr-FR', { style: 'currency', currency: D.currency, maximumFractionDigits: opts.dec ?? 2, minimumFractionDigits: opts.dec ?? 2 }).format(n || 0);
 const fmt0 = n => fmt(n, { dec: Math.abs(n) >= 10000 ? 0 : 2 });
+const fmtR = n => fmt(Math.round(n), { dec: 0 }); // montant arrondi à l'euro
 const signed = n => (n > 0 ? '+' : n < 0 ? '−' : '') + fmt(Math.abs(n));
 
 /* ---------- Palette ---------- */
@@ -71,7 +72,7 @@ const BIZ_CATS = [
 const PARTNER_EMOJI = ['🦁', '🐺', '🦅', '🐯', '🦊', '🐻'];
 function emptyBusiness(names) {
   return migrate({
-    currency: 'EUR', kind: 'business',
+    currency: 'EUR', kind: 'business', target: 3000,
     categories: BIZ_CATS.map(([name, type, emoji, color]) => ({ id: uid(), name, type, emoji, color, budget: 0 })),
     accounts: [{ id: uid(), name: 'Compte pro', kind: 'Courant', initial: 0, emoji: '🏢', color: '#22d3ee' }],
     transactions: [], subscriptions: [],
@@ -81,7 +82,7 @@ function emptyBusiness(names) {
       { id: uid(), name: 'Part de chaque associé', emoji: '🤝', expr: '[Bénéfice du mois] / [Nombre d\'associés]', format: 'money' },
       { id: uid(), name: 'Poids de la pub', emoji: '📣', expr: '[Dépenses: Publicité] / [Revenus du mois] * 100', format: 'percent' },
     ],
-    widgets: ['kpis', 'partners', 'flow', 'accounts', 'categories', 'formulas', 'balance', 'recent'].map(type => ({ type, on: true })),
+    widgets: ['mission', 'kpis', 'partners', 'flow', 'accounts', 'categories', 'formulas', 'balance', 'recent'].map(type => ({ type, on: true })),
   });
 }
 
@@ -105,6 +106,7 @@ function migrate(d) {
   d.goals ??= [];
   d.formulas ??= DEFAULT_FORMULAS.map(f => ({ id: uid(), ...f }));
   d.widgets ??= DEFAULT_WIDGETS.map(type => ({ type, on: true }));
+  if (d.partners) { d.target ??= 3000; if (!d.widgets.some(w => w.type === 'mission')) d.widgets.unshift({ type: 'mission', on: true }); }
   // Ajoute les nouveaux types de widgets éventuels (désactivés)
   Object.keys(WIDGETS).forEach(t => { if (!d.widgets.some(w => w.type === t)) d.widgets.push({ type: t, on: false }); });
   return d;
@@ -129,6 +131,31 @@ const partnerTotal = () => sum(D.partners || [], p => p.parts) || 1;
 const shareOf = p => p.parts / partnerTotal();
 const PKIND = { apport: ['Apport', '💵', 'L\'associé met de l\'argent dans le business'], dividende: ['Part de bénéfice', '💰', 'Le business verse sa part de bénéfice à l\'associé'], salaire: ['Salaire', '🧑‍💼', 'Salaire versé à l\'associé (compté comme une dépense)'], remboursement: ['Remboursement', '↩️', 'Le business rembourse un apport ou une avance'] };
 // Situation d'un associé, depuis le début (ou jusqu'à une date)
+// Objectif mensuel : `target` € de bénéfice net par associé (parts égales) → objectif total = target × nb d'associés actifs
+const activePartners = () => (D.partners || []).filter(p => p.parts > 0);
+const targetTotal = () => (D.target || 0) * activePartners().length;
+function monthProgress(ym = curMonth) {
+  const profit = incomeOf(ym) - expenseOf(ym), goal = targetTotal();
+  const dim = new Date(+ym.slice(0, 4), +ym.slice(5, 7), 0).getDate(), now = todayStr();
+  const day = ym === now.slice(0, 7) ? +now.slice(8, 10) : ym < now.slice(0, 7) ? dim : 0;
+  const projected = day ? profit / day * dim : 0;
+  return { profit, goal, pct: goal ? profit / goal : 0, projected, left: Math.max(0, goal - profit), daysLeft: dim - day, day, dim, perPartner: profit / Math.max(1, activePartners().length) };
+}
+// Rappels authentiques (Coran et hadiths sahih), un par jour
+const REMINDERS = [
+  { ar: 'إِنَّ مَعَ الْعُسْرِ يُسْرًا', fr: 'Certes, avec la difficulté vient la facilité.', ref: 'Coran, Ash-Sharh 94:6' },
+  { ar: 'لَئِن شَكَرْتُمْ لَأَزِيدَنَّكُمْ', fr: 'Si vous êtes reconnaissants, J\'augmenterai certes Mes bienfaits pour vous.', ref: 'Coran, Ibrahim 14:7' },
+  { ar: 'وَأَن لَّيْسَ لِلْإِنسَانِ إِلَّا مَا سَعَىٰ', fr: 'L\'être humain n\'obtient que le fruit de ses efforts.', ref: 'Coran, An-Najm 53:39' },
+  { ar: 'وَيَرْزُقْهُ مِنْ حَيْثُ لَا يَحْتَسِبُ', fr: 'Quiconque craint Allah, Il lui accorde une issue et le pourvoit d\'où il ne s\'y attend pas.', ref: 'Coran, At-Talaq 65:2-3' },
+  { ar: 'فَانتَشِرُوا فِي الْأَرْضِ وَابْتَغُوا مِن فَضْلِ اللَّهِ', fr: 'Une fois la prière achevée, dispersez-vous sur terre et recherchez la grâce d\'Allah.', ref: 'Coran, Al-Jumu\'a 62:10' },
+  { ar: 'وَمَن يَتَوَكَّلْ عَلَى اللَّهِ فَهُوَ حَسْبُهُ', fr: 'Quiconque place sa confiance en Allah, Il lui suffit.', ref: 'Coran, At-Talaq 65:3' },
+  { ar: '', fr: 'Nul n\'a jamais mangé meilleure nourriture que celle gagnée par le travail de ses mains.', ref: 'Hadith, Sahih al-Bukhari 2072' },
+  { ar: '', fr: 'Si le vendeur et l\'acheteur sont véridiques et transparents, leur transaction sera bénie.', ref: 'Hadith, al-Bukhari 2079 et Muslim 1532' },
+  { ar: '', fr: 'Si vous placiez vraiment votre confiance en Allah, Il vous nourrirait comme les oiseaux : ils partent le ventre vide le matin et reviennent rassasiés le soir.', ref: 'Hadith, at-Tirmidhi 2344' },
+  { ar: '', fr: 'L\'aumône ne diminue en rien les biens.', ref: 'Hadith, Sahih Muslim 2588' },
+  { ar: '', fr: 'Attache ta chamelle, puis place ta confiance en Allah.', ref: 'Hadith, at-Tirmidhi 2517' },
+];
+const reminder = (offset = 0) => { const n = Math.floor(Date.now() / 864e5) + offset; return REMINDERS[((n % REMINDERS.length) + REMINDERS.length) % REMINDERS.length]; };
 function partnerStatus(p, until = '9999-12-31') {
   const tx = D.transactions.filter(t => t.date <= until);
   const profit = sum(tx.filter(t => t.type === 'income'), t => t.amount) - sum(tx.filter(t => t.type === 'expense'), t => t.amount);
@@ -178,6 +205,8 @@ function variables() {
     add('Associés', 'Bénéfice du mois', () => incomeOf(curMonth) - expenseOf(curMonth));
     add('Associés', 'Bénéfice depuis le début', () => sum(D.transactions.filter(t => t.type === 'income'), t => t.amount) - sum(D.transactions.filter(t => t.type === 'expense'), t => t.amount));
     add('Associés', "Nombre d'associés", () => D.partners.length);
+    add('Associés', 'Objectif par associé', () => D.target || 0);
+    add('Associés', 'Objectif total du mois', () => targetTotal());
     D.partners.forEach(p => { add('Associés', `Associé: ${p.name} (part %)`, () => shareOf(p) * 100); add('Associés', `Associé: ${p.name} (dû)`, () => partnerStatus(p).owed); add('Associés', `Associé: ${p.name} (reste à toucher)`, () => partnerStatus(p).toCollect); });
   }
   D.accounts.forEach(a => add('Comptes', `Compte: ${a.name}`, () => balanceOf(a)));
@@ -444,7 +473,7 @@ function render(anim) {
   if (anim) { el.style.animation = 'none'; el.offsetHeight; el.style.animation = ''; }
   V.after?.(el);
   bindCommon(el);
-  requestAnimationFrame(() => { $$('.bar > i[data-w]').forEach(i => i.style.width = i.dataset.w + '%'); $$('.ring[data-p]').forEach(r => r.style.setProperty('--p', r.dataset.p)); countUp(); });
+  requestAnimationFrame(() => { $$('.bar > i[data-w], .m-bar > i[data-w]').forEach(i => i.style.width = i.dataset.w + '%'); $$('.ring[data-p]').forEach(r => r.style.setProperty('--p', r.dataset.p)); countUp(); });
 }
 function bindCommon(el) {
   $$('[data-month]', document).forEach(b => b.onclick = () => { curMonth = b.dataset.month === 'now' ? todayStr().slice(0, 7) : shiftMonth(curMonth, +b.dataset.month); render(); });
@@ -522,6 +551,22 @@ const WIDGETS = {
   recent: { title: 'Dernières opérations', w: 8, render() {
     const list = [...D.transactions].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 7).map(t => txItem(t, true)).join('');
     return `<div class="card"><div class="card-h"><h3>🧾 Dernières opérations</h3><button class="link" data-go="transactions">Tout voir →</button></div><div class="list">${list || empty('🧾', 'Aucune opération', '<button class="btn sm primary" data-act="new-tx">+ Ajouter une opération</button>')}</div></div>`; } },
+  mission: { title: 'Objectif du mois', w: 12, biz: true, render() {
+    const m = monthProgress(), pct = Math.max(0, Math.min(1, m.pct)), r = reminder(), n = activePartners().length;
+    const status = !m.goal ? 'Définissez un objectif dans ⚙️ Associés.'
+      : m.profit >= m.goal ? '🎉 Objectif atteint, al-hamdulillah ! Pensez à remercier Allah et à donner l\'aumône.'
+      : m.day && m.projected >= m.goal ? `✅ Au rythme actuel : ~${fmtR(m.projected)} en fin de mois. Continuez, bi-idhnillah.`
+      : m.daysLeft > 0 ? `Il reste ${fmtR(m.left)} à faire en ${m.daysLeft} jour${m.daysLeft > 1 ? 's' : ''}, soit ~${fmtR(m.left / m.daysLeft)}/jour. Tawakkul + travail 💪`
+      : `Objectif non atteint ce mois-ci (${Math.round(m.pct * 100)} %). Le mois prochain, in shâ Allah.`;
+    return `<div class="card mission"><div class="mission-in">
+      <div class="m-left"><div class="bismillah">بِسْمِ ٱللَّٰهِ</div>
+        <div class="muted small">Objectif ${monthLabel(curMonth)} : <b>${fmtR(D.target)}</b> net par associé × ${n} = <b>${fmtR(m.goal)}</b></div>
+        <div class="m-big"><span data-count="${m.profit}" class="${m.profit < 0 ? 'neg' : ''}"></span><small> / ${fmtR(m.goal)}</small></div>
+        <div class="m-bar"><i data-w="${(pct * 100).toFixed(1)}"></i>${m.day && m.projected > 0 ? `<em style="left:${Math.min(100, m.projected / (m.goal || 1) * 100)}%" title="Projection fin de mois"></em>` : ''}</div>
+        <div class="m-meta"><span>${Math.round(m.pct * 100)} %</span><span>Par associé : <b class="${m.perPartner < 0 ? 'neg' : ''}">${fmtR(m.perPartner)}</b> / ${fmtR(D.target)}</span></div>
+        <p class="m-status">${status}</p></div>
+      <div class="m-quote">${r.ar ? `<div class="ar" lang="ar" dir="rtl">${r.ar}</div>` : '<div class="star8"></div>'}<div class="fr">« ${esc(r.fr)} »</div><div class="ref">${esc(r.ref)}</div></div>
+    </div></div>`; } },
   partners: { title: 'Associés', w: 12, biz: true, render() {
     const profit = incomeOf(curMonth) - expenseOf(curMonth);
     const cards = D.partners.map(p => { const s = partnerStatus(p); return `<div class="card kpi click" data-go="partners" style="--c:${p.color}"><div class="lbl">${p.emoji} ${esc(p.name)} · ${(shareOf(p) * 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %</div><div class="val ${profit * shareOf(p) < 0 ? 'neg' : ''}" data-count="${profit * shareOf(p)}"></div><span class="delta">Total dû : <b class="${s.owed < 0 ? 'neg' : ''}">&nbsp;${fmt(s.owed)}</b></span></div>`; }).join('');
@@ -653,7 +698,8 @@ const VIEWS = {
       const line = (l, v, cls = '', hint = '') => `<div class="pline ${cls}" ${hint ? `title="${esc(hint)}"` : ''}><span>${l}</span><b>${fmt(v)}</b></div>`;
       const cards = st.map(({ p, s }) => `<div class="card partner" style="--c:${p.color}">
         <div class="p-head"><div class="p-av">${p.emoji}</div><div><div class="p-name">${esc(p.name)}</div><div class="muted small">${(shareOf(p) * 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} % des parts${p.salary ? ` · salaire ${fmt0(p.salary)}/mois` : ''}</div></div></div>
-        <div class="p-share"><span class="muted small">Part du bénéfice · ${perLabel}</span><div class="val ${profit < 0 ? 'neg' : ''}" data-count="${profit * shareOf(p)}"></div></div>
+        <div class="p-share"><span class="muted small">Part du bénéfice · ${perLabel}</span><div class="val ${profit < 0 ? 'neg' : ''}" data-count="${profit * shareOf(p)}"></div>
+          ${D.target && per !== 'all' ? (() => { const goal = D.target * (per === 'year' ? 12 : 1), v = profit * shareOf(p), q = Math.max(0, Math.min(1, v / goal)); return `${bar(q * 100, p.color)}<div class="muted tiny" style="margin-top:5px">🎯 Objectif ${fmtR(goal)} · ${Math.round(v / goal * 100)} %${v >= goal ? ' · al-hamdulillah ✨' : ''}</div>`; })() : ''}</div>
         <div class="p-sec">Bénéfices <span class="faint">(depuis le début)</span></div>
         ${line('Sa part des bénéfices', s.share)}${line('Déjà versé', -s.dividends, 'muted')}${line('Reste à toucher', s.toCollect, s.toCollect < 0 ? 'neg strong' : 'strong', s.toCollect < 0 ? 'A reçu plus que sa part : à compenser' : '')}
         <div class="p-sec">Avances & apports</div>
@@ -830,7 +876,7 @@ const ACTIONS = {
   'w-hide': t => { D.widgets.find(w => w.type === t).on = false; render(); persist(); },
   'w-show': t => { const w = D.widgets.find(w => w.type === t); w.on = true; D.widgets.splice(D.widgets.indexOf(w), 1); D.widgets.push(w); render(); persist(); },
   'w-size': t => { const w = D.widgets.find(w => w.type === t), cur = w.w || WIDGETS[t].w, s = [4, 6, 8, 12]; w.w = s[(s.indexOf(cur) + 1) % s.length]; render(); persist(); },
-  'w-reset': () => { D.widgets = (isBiz() ? ['kpis', 'partners', 'flow', 'accounts', 'categories', 'formulas', 'balance', 'recent'] : DEFAULT_WIDGETS).map(type => ({ type, on: true })); migrate(D); render(); persist(); },
+  'w-reset': () => { D.widgets = (isBiz() ? ['mission', 'kpis', 'partners', 'flow', 'accounts', 'categories', 'formulas', 'balance', 'recent'] : DEFAULT_WIDGETS).map(type => ({ type, on: true })); migrate(D); render(); persist(); },
   'pay-sub': id => { const s = D.subscriptions.find(x => x.id === id); if (!s.accountId || !acc(s.accountId)) return subForm(s);
     D.transactions.push({ id: uid(), type: 'expense', date: s.next, label: s.name, category: s.category, amount: s.amount, accountId: s.accountId, subId: s.id }); s.next = FREQ[s.freq][2](s.next); commit(`✓ ${s.name} enregistré`); },
   'toggle-sub': (id, el) => { D.subscriptions.find(x => x.id === id).active = el.checked; commit(); },
@@ -1110,8 +1156,9 @@ function loadDemoBiz() {
 }
 function partnersForm() {
   const vals = {}; D.partners.forEach((p, i) => Object.assign(vals, { ['n' + i]: p.name, ['p' + i]: p.parts, ['s' + i]: p.salary || '', ['e' + i]: p.emoji }));
-  openForm({ title: 'Associés & répartition', icon: '🤝', values: { ...vals, add: '' },
+  openForm({ title: 'Associés & répartition', icon: '🤝', values: { ...vals, add: '', target: D.target || '' },
     fields: [
+      { name: 'target', label: '🎯 Objectif de bénéfice net par associé et par mois', type: 'number', placeholder: '3000' },
       { type: 'html', html: () => `<p class="hint" style="margin-top:0">Les bénéfices sont répartis au prorata des <b>parts</b>. 1 / 1 / 1 = trois tiers égaux. Mettez 2 / 1 / 1 pour 50 % / 25 % / 25 %.</p>` },
       ...D.partners.map((p, i) => ({ type: 'row', fields: [{ name: 'e' + i, label: '', placeholder: '🙂' }, { name: 'n' + i, label: 'Nom', required: true }, { name: 'p' + i, label: 'Parts', type: 'number' }, { name: 's' + i, label: 'Salaire / mois', type: 'number', placeholder: '0' }] })),
       { name: 'add', label: 'Ajouter un associé (nom)', placeholder: 'Laisser vide pour ne rien ajouter' },
@@ -1119,6 +1166,7 @@ function partnersForm() {
     ],
     onSave(v) {
       if (!D.partners.some((p, i) => v['p' + i] > 0) && !v.add.trim()) return 'Au moins un associé doit avoir des parts.';
+      D.target = Math.max(0, +v.target || 0);
       D.partners.forEach((p, i) => Object.assign(p, { name: v['n' + i].trim(), parts: Math.max(0, +v['p' + i] || 0), salary: Math.max(0, +v['s' + i] || 0), emoji: v['e' + i].trim() || p.emoji }));
       if (v.add.trim()) D.partners.push({ id: uid(), name: v.add.trim(), parts: 1, salary: 0, emoji: PARTNER_EMOJI[D.partners.length % 6], color: COLORS[D.partners.length % COLORS.length] });
       commit('✅ Associés mis à jour');
