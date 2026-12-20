@@ -1,0 +1,39 @@
+name: Alertes Telegram
+
+on:
+  schedule:
+    - cron: '39 7 * * *'          # alertes du jour (8 h 39 à Paris en hiver, 9 h 39 en été)
+    - cron: '13 6,12,18 * * *'    # variation du Bitcoin (3 fois par jour)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'test (envoie tout de suite un message), daily ou btc'
+        type: choice
+        options: [test, daily, btc]
+        default: test
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alertes
+  cancel-in-progress: false
+
+jobs:
+  alertes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Envoyer les alertes
+        run: node scripts/alertes.mjs
+        env:
+          MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || (github.event.schedule == '39 7 * * *' && 'daily' || 'btc') }}
+          SUPABASE_URL: https://tzubjxfswhqnlswvxwke.supabase.co
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          ALERT_KEY: ${{ secrets.ALERT_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || '-5389013831' }}

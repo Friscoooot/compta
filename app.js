@@ -104,11 +104,14 @@ function migrate(d) {
   d.accounts.forEach((a, i) => { a.color ??= COLORS[i % COLORS.length]; a.emoji ??= { Courant: '💳', 'Épargne': '🐷', Livret: '🏦', Investissement: '📈', 'Espèces': '💵' }[a.kind] || '💳'; });
   d.subscriptions.forEach(s => { s.emoji ??= '🔁'; s.auto ??= false; });
   d.goals ??= [];
+  d.investments ??= []; d.plans ??= [];
   d.formulas ??= DEFAULT_FORMULAS.map(f => ({ id: uid(), ...f }));
   d.widgets ??= DEFAULT_WIDGETS.map(type => ({ type, on: true }));
   if (d.partners) { d.target ??= 3000; if (!d.widgets.some(w => w.type === 'mission')) d.widgets.unshift({ type: 'mission', on: true }); }
   // Ajoute les nouveaux types de widgets éventuels (désactivés)
   Object.keys(WIDGETS).forEach(t => { if (!d.widgets.some(w => w.type === t)) d.widgets.push({ type: t, on: false }); });
+  // v2 des widgets : alertes, prévisions et placements affichés une première fois
+  if ((d.wv || 0) < 2) { ['alerts', 'plans', 'invest', 'forecast'].forEach(t => { const w = d.widgets.find(x => x.type === t); if (w) w.on = true; }); d.wv = 2; }
   return d;
 }
 
@@ -125,7 +128,7 @@ function balanceOf(a, until = '9999-12-31') {
     t.type === 'income' && t.accountId === a.id ? t.amount :
     t.type === 'expense' && t.accountId === a.id && !t.paidBy ? -t.amount :
     t.type === 'transfer' ? (t.accountId === a.id ? -t.amount : t.toAccountId === a.id ? t.amount : 0) :
-    t.type === 'partner' && t.accountId === a.id ? (t.kind === 'apport' ? t.amount : -t.amount) : 0);
+    t.type === 'partner' && t.accountId === a.id ? (t.kind === 'apport' ? t.amount : -t.amount) : 0) + invFlow(a.id, until);
 }
 const partnerTotal = () => sum(D.partners || [], p => p.parts) || 1;
 const shareOf = p => p.parts / partnerTotal();
@@ -267,7 +270,7 @@ async function doSave(store, key) {
       toast('🔀 Fusionné avec les modifications d\'un autre appareil');
       if (JSON.stringify(holder.D) !== JSON.stringify(r.merged)) return doSave(store, key);
     }
-    setSync('ok');
+    setSync('ok'); scheduleDigest(key);
   } catch (e) { setSync('err'); toast('⚠️ ' + e.message); }
 }
 async function flush() { if (pending) { clearTimeout(saveTimer); const p = pending; pending = null; await doSave(p.store, p.key); } else if (saving) await saving; }
@@ -360,6 +363,7 @@ function enterApp() {
   const auto = processAutoSubs();
   go(location.hash.slice(1) || 'dashboard');
   if (auto) { toast(`🔁 ${auto} prélèvement(s) automatique(s) enregistré(s)`); persist(); }
+  scheduleDigest('perso');
 }
 function buildNav() {
   const items = NAV.filter(([k]) => k !== 'partners' || isBiz());
@@ -855,7 +859,7 @@ const VIEWS = {
         if (!data) { const s = prompt('Fichier chiffré avec un autre mot de passe ou code. Saisissez-le :'); if (s) try { data = await Vault.importRecord(s, text); } catch {} }
         if (!data) return toast('Import impossible : fichier invalide ou secret incorrect.');
         if (!confirm('Remplacer toutes les données de cet espace par celles du fichier ?')) return;
-        const keep = active === 'perso' ? { spaceCodes: { ...(data.spaceCodes || {}), ...(D.spaceCodes || {}) } } : {};
+        const keep = active === 'perso' ? { spaceCodes: { ...(data.spaceCodes || {}), ...(D.spaceCodes || {}) }, alertKey: D.alertKey || data.alertKey } : {};
         D = migrate(Object.assign(data, keep)); (active === 'perso' ? personal : opened[active]).D = D; commit('✅ Données importées');
       };
       if (active !== 'perso') Vault.members(active).then(list => {
@@ -931,9 +935,9 @@ const ACTIONS = {
     try { setSync('saving'); await flush(); await Vault.changePassword(personal.store, p, personal.D); pass = p; setSync('ok'); $('#s-pass').value = $('#s-pass2').value = ''; toast('🔐 Mot de passe changé'); } catch (e) { setSync('err'); toast(e.message); } },
   wipe: () => {
     if (!confirm(`Effacer TOUTES les données de ${active === 'perso' ? 'votre espace personnel' : `l'espace « ${curMeta().name} » (pour tous les membres)`} ? Action irréversible.`)) return;
-    const keep = { currency: D.currency, spaceCodes: D.spaceCodes };
+    const keep = { currency: D.currency, spaceCodes: D.spaceCodes, alertKey: D.alertKey, telegram: D.telegram };
     const fresh = isBiz() ? emptyBusiness(D.partners.map(p => p.name)) : emptyData();
-    D = Object.assign(fresh, keep); if (!D.spaceCodes) delete D.spaceCodes;
+    D = Object.assign(fresh, keep); ['spaceCodes', 'alertKey', 'telegram'].forEach(k => D[k] === undefined && delete D[k]);
     (active === 'perso' ? personal : opened[active]).D = D; commit('Données effacées');
   },
   demo: () => { if ((D.accounts.length || D.transactions.length) && !confirm("Ajouter des données d'exemple à vos données actuelles ?")) return; loadDemo(); commit("✨ Données d'exemple ajoutées"); },
@@ -1052,6 +1056,7 @@ function accountForm(a) {
     onSave(v) { if (isNew) D.accounts.push({ id: uid(), ...v }); else Object.assign(a, v); commit(isNew ? '🏦 Compte créé' : 'Compte mis à jour'); },
     onDelete: isNew ? null : () => { const n = D.transactions.filter(t => t.accountId === a.id || t.toAccountId === a.id).length;
       if (n && !confirm(`Ce compte a ${n} opération(s) qui seront aussi supprimées. Continuer ?`)) return;
+      D.investments.forEach(i => { if (i.accountId === a.id) i.accountId = ''; }); // les placements restent, détachés du compte
       D.transactions = D.transactions.filter(t => t.accountId !== a.id && t.toAccountId !== a.id); D.accounts = D.accounts.filter(x => x.id !== a.id); commit('Compte supprimé'); },
   });
 }

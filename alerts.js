@@ -1,0 +1,155 @@
+// =====================================================================
+// Alertes et prévisions de trésorerie — module partagé
+// Utilisé par l'application (navigateur) ET par le workflow GitHub Actions
+// (scripts/alertes.mjs), pour que les alertes soient identiques partout.
+// Entrée : un « instantané » (snapshot) sans aucune donnée inutile :
+// { name, currency, at, today, total, lowCash, accounts:[{name,balance}],
+//   tx:[{date,type,amount,label,category}], subs:[{name,amount,next,freq,auto}],
+//   plans:[{label,type,min,max,date}], budgets:[{name,budget,spent}],
+//   btc:{qty,cost} }
+// Montants en euros (nombres à 2 décimales), dates « AAAA-MM-JJ ».
+// =====================================================================
+(function (root) {
+  const r2 = x => Math.round((x || 0) * 100) / 100;
+  const pad = n => String(n).padStart(2, '0');
+  const parse = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d); };
+  const str = t => { const d = new Date(t); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`; };
+  const addDays = (s, n) => str(parse(s) + n * 864e5);
+  const diffDays = (a, b) => Math.round((parse(a) - parse(b)) / 864e5); // a - b
+  function addMonths(s, n) {
+    let [y, m, d] = s.split('-').map(Number); m += n; y += Math.floor((m - 1) / 12); m = ((m - 1) % 12 + 12) % 12 + 1;
+    d = Math.min(d, new Date(Date.UTC(y, m, 0)).getUTCDate()); return `${y}-${pad(m)}-${pad(d)}`;
+  }
+  const NEXT = { weekly: s => addDays(s, 7), monthly: s => addMonths(s, 1), quarterly: s => addMonths(s, 3), yearly: s => addMonths(s, 12) };
+  const PER_MONTH = { weekly: 52 / 12, monthly: 1, quarterly: 1 / 3, yearly: 1 / 12 };
+  const monthEnd = ym => { const [y, m] = ym.split('-').map(Number); return `${ym}-${pad(new Date(Date.UTC(y, m, 0)).getUTCDate())}`; };
+  const shiftYm = (ym, n) => addMonths(ym + '-01', n).slice(0, 7);
+  const sum = (a, f) => a.reduce((s, x) => s + (f(x) || 0), 0);
+  const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+  const monthName = ym => `${MONTHS[+ym.slice(5, 7) - 1]} ${ym.slice(0, 4)}`;
+  const dayName = s => `${+s.slice(8)} ${MONTHS[+s.slice(5, 7) - 1]}`;
+
+  function money(n, cur = 'EUR') {
+    const v = r2(n); return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: cur || 'EUR' }).format(Object.is(v, -0) ? 0 : v);
+  }
+  const rel = n => n === 0 ? "aujourd'hui" : n === 1 ? 'demain' : n > 0 ? `dans ${n} jours` : n === -1 ? 'hier' : `il y a ${-n} jours`;
+
+  // Occurrences d'un abonnement entre deux dates incluses
+  function occurrences(sub, from, to) {
+    const out = []; let d = sub.next, guard = 0; const step = NEXT[sub.freq] || NEXT.monthly;
+    while (d < from && guard++ < 400) d = step(d);
+    while (d <= to && guard++ < 400) { out.push(d); d = step(d); }
+    return out;
+  }
+  // Dépenses moyennes des 3 derniers mois complets
+  function avgExpense(S) {
+    const ym = S.today.slice(0, 7);
+    return sum([1, 2, 3], i => { const m = shiftYm(ym, -i); return sum(S.tx.filter(t => t.type === 'expense' && t.date.slice(0, 7) === m), t => t.amount); }) / 3;
+  }
+  const subsMonthly = S => sum(S.subs, s => s.amount * (PER_MONTH[s.freq] || 1));
+  // Dépenses mensuelles de référence (prudent : le plus élevé des deux)
+  const burn = S => Math.max(avgExpense(S), subsMonthly(S));
+  function autonomy(S) { const b = burn(S); return b > 0 ? S.total / b : Infinity; }
+
+  // Trésorerie prévue en fin de mois, sur n mois (prudent : rentrées prévues au minimum, dépenses prévues au maximum,
+  // aucun revenu « habituel » supposé ; les abonnements actifs sont retirés à chaque échéance).
+  function forecast(S, n = 6) {
+    const out = []; let bal = S.total; const ym0 = S.today.slice(0, 7);
+    for (let i = 0; i < n; i++) {
+      const ym = shiftYm(ym0, i), from = i === 0 ? S.today : ym + '-01', to = monthEnd(ym);
+      const subs = sum(S.subs, s => occurrences(s, i > 0 ? from : s.auto ? S.today : '0000-01-01', to).length * s.amount); // mois en cours : échéances manuelles en retard incluses
+      const plans = S.plans.filter(p => p.date >= S.today && p.date >= from && p.date <= to);
+      const pin = sum(plans.filter(p => p.type === 'income'), p => p.min), pout = sum(plans.filter(p => p.type === 'expense'), p => Math.max(p.min, p.max || 0));
+      bal = r2(bal - subs + pin - pout);
+      out.push({ ym, balance: bal, subs: r2(subs), plansIn: r2(pin), plansOut: r2(pout), label: monthName(ym) });
+    }
+    return out;
+  }
+
+  // Alertes : { key (stable, pour ne pas renvoyer 2 fois), level: danger|warn|info|good, icon, title, text }
+  function compute(S, opt = {}) {
+    const A = [], cur = S.currency, today = S.today, m = n => money(n, cur);
+    const push = (key, level, icon, title, text = '') => A.push({ key, level, icon, title, text });
+    // 1. Comptes à découvert / trésorerie sous le seuil
+    S.accounts.filter(a => a.balance < -0.004).forEach(a => push(`neg:${a.name}`, 'danger', '🚨', `${a.name} est à découvert`, `Solde : ${m(a.balance)}`));
+    if (S.lowCash > 0 && S.total < S.lowCash) push('low', 'danger', '🚨', 'Trésorerie sous ton seuil', `${m(S.total)} pour un seuil de ${m(S.lowCash)}`);
+    // 2. Prélèvements des 3 prochains jours, et ceux en retard (non automatiques)
+    S.subs.forEach(s => {
+      const n = diffDays(s.next, today);
+      if (n >= 0 && n <= 3) push(`sub:${s.name}:${s.next}`, 'warn', '🔁', `Prélèvement ${s.name} ${rel(n)}`, `${m(s.amount)} le ${dayName(s.next)}`);
+      else if (n < 0 && !s.auto) push(`late:${s.name}:${s.next}`, 'warn', '⏰', `${s.name} : échéance passée`, `Prévue le ${dayName(s.next)} (${m(s.amount)}). Pense à cliquer « Payé ».`);
+    });
+    // 3. Rentrées / dépenses prévues dans les 30 jours, ou dépassées depuis moins de 15 jours
+    S.plans.forEach(p => {
+      const n = diffDays(p.date, today), amt = p.max && p.max !== p.min ? `${m(p.min)} à ${m(p.max)}` : m(p.min);
+      if (n >= 0 && n <= 30) push(`plan:${p.label}:${p.date}`, 'info', p.type === 'income' ? '📥' : '📤', `${p.type === 'income' ? 'Rentrée' : 'Dépense'} prévue ${rel(n)} : ${p.label}`, `${amt}, vers le ${dayName(p.date)}`);
+      else if (n < 0 && n >= -15) push(`planlate:${p.label}:${p.date}`, 'warn', '🗓️', `${p.label} : date prévue dépassée`, `Prévu le ${dayName(p.date)}. Saisis l'opération réelle ou décale la date.`);
+    });
+    const recent = S.tx.filter(t => diffDays(today, t.date) >= 0 && diffDays(today, t.date) <= 7);
+    // 4. Grosse rentrée
+    recent.filter(t => t.type === 'income' && t.amount >= 1000).forEach(t => push(`big:${t.label}:${t.date}:${t.amount}`, 'good', '🎉', `Grosse rentrée : ${m(t.amount)}`, `${t.label} (${dayName(t.date)})`));
+    // 5. Dépense inhabituelle (≥ 3 fois la médiane de sa catégorie, et au moins 100 €)
+    recent.filter(t => t.type === 'expense' && t.amount >= 100).forEach(t => {
+      const prev = S.tx.filter(x => x.type === 'expense' && x.category === t.category && x.date < t.date && diffDays(t.date, x.date) <= 120).map(x => x.amount).sort((a, b) => a - b);
+      const med = prev.length ? prev[Math.floor(prev.length / 2)] : 0;
+      if ((prev.length >= 3 && t.amount >= 3 * med) || (!prev.length && t.amount >= 500)) push(`odd:${t.label}:${t.date}:${t.amount}`, 'warn', '🧐', `Dépense inhabituelle : ${m(t.amount)}`, `${t.label} · ${t.category}${med ? ` (d'habitude ~${m(med)})` : ''}`);
+    });
+    // 6. Doublons probables (même libellé, même montant, à 2 jours près, sur 14 jours)
+    const last14 = S.tx.filter(t => (t.type === 'income' || t.type === 'expense') && diffDays(today, t.date) <= 14 && diffDays(today, t.date) >= 0).sort((a, b) => a.date.localeCompare(b.date));
+    const seen = new Set();
+    for (let i = 0; i < last14.length; i++) for (let j = i + 1; j < last14.length; j++) {
+      const a = last14[i], b = last14[j];
+      if (a.type === b.type && a.amount === b.amount && a.label.trim().toLowerCase() === b.label.trim().toLowerCase() && Math.abs(diffDays(b.date, a.date)) <= 2) {
+        const k = `dup:${a.label.toLowerCase()}:${a.amount}:${b.date}`; if (seen.has(k)) continue; seen.add(k);
+        push(k, 'warn', '👯', `Doublon possible : ${a.label}`, `${m(a.amount)} saisi le ${dayName(a.date)} et le ${dayName(b.date)}`);
+      }
+    }
+    // 7. Budgets
+    (S.budgets || []).forEach(b => { const p = b.spent / b.budget;
+      if (p > 1) push(`bud:${b.name}:${today.slice(0, 7)}`, 'warn', '🎯', `Budget « ${b.name} » dépassé`, `${m(b.spent)} sur ${m(b.budget)}`);
+      else if (p >= 0.9) push(`bud90:${b.name}:${today.slice(0, 7)}`, 'info', '🎯', `Budget « ${b.name} » presque atteint`, `${Math.round(p * 100)} % utilisé`); });
+    // 8. Autonomie de trésorerie
+    const au = autonomy(S);
+    if (au < 3 && S.total > 0) push(`auto:${today.slice(0, 7)}`, 'warn', '⏳', `Autonomie : ${au.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} mois`, `Au rythme de ${m(burn(S))} de dépenses par mois.`);
+    // 9. Trésorerie prévue négative dans les 6 mois
+    const neg = forecast(S, 6).find(f => f.balance < 0);
+    if (neg) push(`fneg:${neg.ym}`, 'danger', '📉', `Trésorerie prévue négative en ${neg.label}`, `Solde estimé fin de mois : ${m(neg.balance)} (estimation prudente).`);
+    // 10. Palier de 5 000 € franchi cette semaine
+    const weekNet = sum(recent, t => t.type === 'income' ? t.amount : t.type === 'expense' ? -t.amount : 0), before = S.total - weekNet;
+    if (Math.floor(S.total / 5000) > Math.floor(before / 5000) && S.total >= 5000) push(`step:${Math.floor(S.total / 5000)}`, 'good', '🏆', `Palier franchi : ${m(Math.floor(S.total / 5000) * 5000)}`, `Trésorerie : ${m(S.total)}`);
+    // 11. Bitcoin : forte variation sur 24 h quand on en détient
+    const p = opt.btc;
+    if (p && S.btc && S.btc.qty > 0 && Number.isFinite(p.ch24) && Math.abs(p.ch24) >= 7) {
+      const val = S.btc.qty * p.eur;
+      push(`btc:${today}:${p.ch24 > 0 ? 'up' : 'down'}`, p.ch24 > 0 ? 'good' : 'warn', p.ch24 > 0 ? '🚀' : '🔻', `Bitcoin ${p.ch24 > 0 ? '+' : ''}${p.ch24.toFixed(1).replace('.', ',')} % en 24 h`, `Ton BTC vaut ${m(val)} (coût ${m(S.btc.cost)}, ${val - S.btc.cost >= 0 ? '+' : ''}${m(val - S.btc.cost)}).`);
+    }
+    // 12. Rappel de saisie
+    const lastTx = S.tx.reduce((a, t) => t.date > a ? t.date : a, '');
+    if (opt.staleDays != null && opt.staleDays >= 7) push(`stale:${today}`, 'info', '✍️', `Pas de mise à jour depuis ${opt.staleDays} jours`, "Ouvre l'appli pour saisir tes dernières opérations.");
+    else if (lastTx && diffDays(today, lastTx) >= 14) push(`idle:${lastTx}`, 'info', '✍️', 'Aucune opération depuis 2 semaines', `Dernière saisie : ${dayName(lastTx)}. Rien d'oublié ?`);
+    const order = { danger: 0, warn: 1, good: 2, info: 3 };
+    return A.sort((a, b) => order[a.level] - order[b.level]);
+  }
+
+  // Bilans pour Telegram (lundi : 7 derniers jours ; 1er du mois : mois précédent)
+  function summary(S, kind, opt = {}) {
+    const m = n => money(n, S.currency), lines = [];
+    const range = kind === 'month' ? (() => { const ym = shiftYm(S.today.slice(0, 7), -1); return [ym + '-01', monthEnd(ym), monthName(ym)]; })() : [addDays(S.today, -7), addDays(S.today, -1), 'les 7 derniers jours'];
+    const tx = S.tx.filter(t => t.date >= range[0] && t.date <= range[1]);
+    const inc = sum(tx.filter(t => t.type === 'income'), t => t.amount), exp = sum(tx.filter(t => t.type === 'expense'), t => t.amount);
+    lines.push(`Revenus : ${m(inc)}`, `Dépenses : ${m(exp)}`, `Résultat : ${inc - exp >= 0 ? '+' : ''}${m(inc - exp)}`);
+    const cats = {}; tx.filter(t => t.type === 'expense').forEach(t => cats[t.category] = (cats[t.category] || 0) + t.amount);
+    const top = Object.entries(cats).sort((a, b) => b[1] - a[1]).slice(0, 3);
+    if (top.length) lines.push(`Top dépenses : ${top.map(([c, v]) => `${c} ${m(v)}`).join(', ')}`);
+    lines.push(`Trésorerie : ${m(S.total)}`);
+    const au = autonomy(S); if (Number.isFinite(au)) lines.push(`Autonomie : ${au.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} mois`);
+    if (S.btc && S.btc.qty > 0 && opt.btc) { const v = S.btc.qty * opt.btc.eur; lines.push(`Bitcoin : ${m(v)} (${v - S.btc.cost >= 0 ? '+' : ''}${m(v - S.btc.cost)})`); }
+    const f = forecast(S, kind === 'month' ? 4 : 2); lines.push(`Prévision fin ${f[f.length - 1].label} : ${m(f[f.length - 1].balance)}`);
+    const next = S.subs.filter(s => diffDays(s.next, S.today) >= 0 && diffDays(s.next, S.today) <= (kind === 'month' ? 31 : 7));
+    if (next.length) lines.push(`À venir : ${next.map(s => `${s.name} ${m(s.amount)} le ${dayName(s.next)}`).join(', ')}`);
+    return { title: kind === 'month' ? `Bilan de ${range[2]}` : 'Bilan de la semaine', lines };
+  }
+
+  const api = { compute, forecast, autonomy, burn, summary, money, addDays, addMonths, diffDays, monthName, occurrences };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.ComptaAlerts = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
