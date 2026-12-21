@@ -23,3 +23,7 @@ Petite application de suivi de finances personnelles : comptes, opérations, abo
 
 L'appli envoie un résumé **chiffré** (AES-256-GCM, clé `ALERT_KEY`) dans la table `alert_digests` ; le robot (`scripts/alertes.mjs`) le déchiffre, calcule les alertes et les envoie chaque matin (8 h 39 l'hiver, 9 h 39 l'été) ; la variation du Bitcoin est vérifiée 3 fois par jour. Une même alerte n'est pas renvoyée en boucle (table `alert_state`).
 ⚠ Les messages sont lisibles par tous les membres du groupe Telegram. GitHub suspend les tâches planifiées d'un dépôt sans activité pendant 60 jours : relancer le workflow à la main si besoin.
+
+### Bot qui répond dans le groupe Telegram
+
+`supabase/functions/telegram-bot` (Supabase Edge Function, webhook Telegram) répond aux commandes `/treso`, `/bitcoin`, `/prevu`, `/abos`, `/alertes`, `/commandes` et aux mentions du bot (« @AlertesComptaTresorerie_bot recap »), uniquement dans le groupe Alertes Compta. `index.ts` = `alerts.js` + `bot.ts` (régénérer après une modification d'`alerts.js`). Secrets Supabase : `TELEGRAM_BOT_TOKEN`, `ALERT_KEY`. Vérification JWT désactivée (Telegram s'authentifie par un en-tête secret dérivé du jeton). Installation : ouvrir une fois `https://tzubjxfswhqnlswvxwke.supabase.co/functions/v1/telegram-bot?setup=1`.
