@@ -151,8 +151,8 @@
     const top = Object.entries(cats).sort((a, b) => b[1] - a[1]).slice(0, 3);
     if (top.length) lines.push(`Top dépenses : ${top.map(([c, v]) => `${c} ${m(v)}`).join(', ')}`);
     lines.push(`Argent sur les comptes : ${m(S.total)}`);
-    const au = autonomy(S); if (Number.isFinite(au)) lines.push(`Autonomie : ${au.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} mois sans aucune rentrée`);
-    if (S.btc && S.btc.qty > 0 && opt.btc) { const v = S.btc.qty * opt.btc.eur; lines.push(`Bitcoin : vaut ${m(v)}, soit ${v - S.btc.cost >= 0 ? '+' : ''}${m(v - S.btc.cost)} par rapport au prix payé`); }
+    const au = autonomy(S); if (Number.isFinite(au)) lines.push(`Autonomie : ${au.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} mois (sans aucune rentrée)`);
+    if (S.btc && S.btc.qty > 0 && opt.btc) { const v = S.btc.qty * opt.btc.eur; lines.push(`Bitcoin : ${m(v)} (${v - S.btc.cost >= 0 ? "+" : ""}${m(v - S.btc.cost)} par rapport au prix payé)`); }
     const f = forecast(S, kind === 'month' ? 4 : 2); lines.push(`Prévision fin ${f[f.length - 1].label} : ${m(f[f.length - 1].balance)}`);
     const next = S.subs.filter(s => diffDays(s.next, S.today) >= 0 && diffDays(s.next, S.today) <= (kind === 'month' ? 31 : 7));
     if (next.length) lines.push(`À venir : ${next.map(s => `${s.name} ${m(s.amount)} le ${dayName(s.next)}`).join(', ')}`);

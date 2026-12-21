@@ -72,6 +72,12 @@ async function sendOne(text) {
 const parisDay = d => new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
 const today = parisDay(new Date());
 const weekday = new Date(today + 'T12:00:00Z').getUTCDay(); // 1 = lundi
+// « Libellé : valeur » → puce avec la valeur en gras
+const bullet = l => {
+  const i = l.indexOf(' : '); if (i < 0) return '• ' + escHtml(l);
+  const v = l.slice(i + 3), p = v.indexOf(' (');
+  return `• ${escHtml(l.slice(0, i))} : <b>${escHtml(p < 0 ? v : v.slice(0, p))}</b>${p < 0 ? '' : ` <i>${escHtml(v.slice(p + 1))}</i>`}`;
+};
 const ICON = { danger: '🔴', warn: '🟠', good: '🟢', info: '🔵' };
 
 async function main() {
@@ -96,14 +102,14 @@ async function main() {
       const last = mine[a.key]; return !last || A.diffDays(today, last) >= A.repeatDays(a.key);
     });
     const parts = [];
-    if (fresh.length) parts.push(fresh.map(a => `${ICON[a.level]} ${a.icon} <b>${escHtml(a.title)}</b>${a.text ? `\n     ${escHtml(a.text)}` : ''}`).join('\n'));
+    if (fresh.length) parts.push(`<b><u>Alertes</u></b>\n${fresh.map(a => `${ICON[a.level] || '•'} <b>${escHtml(a.title)}</b>${a.text ? `\n<i>${escHtml(a.text)}</i>` : ''}`).join('\n\n')}`);
     if (MODE === 'daily' || MODE === 'test') {
       for (const kind of [weekday === 1 || MODE === 'test' ? 'week' : null, today.endsWith('-01') ? 'month' : null].filter(Boolean)) {
-        const s = A.summary(S, kind, { btc: price }); parts.push(`📊 <b>${escHtml(s.title)}</b>\n${s.lines.map(l => '• ' + escHtml(l)).join('\n')}`);
+        const s = A.summary(S, kind, { btc: price }); parts.push(`<b><u>${escHtml(s.title)}</u></b>\n${s.lines.map(bullet).join('\n')}`);
       }
     }
     if (!parts.length) continue;
-    const head = `${MODE === 'test' ? '🧪 TEST · ' : ''}🔔 <b>Compta · ${escHtml(S.name || row.space)}</b>`;
+    const head = `<b>Compta · ${escHtml(S.name || row.space)}</b>${MODE === 'test' ? '\n<i>Message de test</i>' : ''}`;
     await telegram(`${head}\n\n${parts.join('\n\n')}\n\n<a href="${APP_URL}">Ouvrir l'appli</a>`);
     if (MODE !== 'test') fresh.forEach(a => mine[a.key] = today);
     sent++;
@@ -114,7 +120,7 @@ async function main() {
   for (const id of Object.keys(state)) for (const k of Object.keys(state[id])) if (A.diffDays(today, state[id][k]) > 60) delete state[id][k];
   if (!DRY && MODE !== 'test') await sb('alert_state', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify({ k: 'sent', v: state, updated_at: new Date().toISOString() }) });
   }
-  if (MODE === 'test' && !rows.length) await telegram("🧪 TEST · 🔔 <b>Compta</b>\nLe robot fonctionne, mais aucun résumé n'est encore enregistré : active les alertes dans Réglages de l'appli.");
+  if (MODE === 'test' && !rows.length) await telegram("<b>Compta</b>\n<i>Message de test</i>\n\nLe robot fonctionne, mais aucun résumé n'est encore enregistré : active les alertes dans Réglages de l'appli.");
   console.log(`${MODE} : ${rows.length} résumé(s), ${sent} message(s) envoyé(s), ${failed} échec(s), Bitcoin ${price ? price.eur + ' €' : 'indisponible'}`);
   if (failed) process.exitCode = 1;
 }

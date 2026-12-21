@@ -153,8 +153,8 @@
     const top = Object.entries(cats).sort((a, b) => b[1] - a[1]).slice(0, 3);
     if (top.length) lines.push(`Top dépenses : ${top.map(([c, v]) => `${c} ${m(v)}`).join(', ')}`);
     lines.push(`Argent sur les comptes : ${m(S.total)}`);
-    const au = autonomy(S); if (Number.isFinite(au)) lines.push(`Autonomie : ${au.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} mois sans aucune rentrée`);
-    if (S.btc && S.btc.qty > 0 && opt.btc) { const v = S.btc.qty * opt.btc.eur; lines.push(`Bitcoin : vaut ${m(v)}, soit ${v - S.btc.cost >= 0 ? '+' : ''}${m(v - S.btc.cost)} par rapport au prix payé`); }
+    const au = autonomy(S); if (Number.isFinite(au)) lines.push(`Autonomie : ${au.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} mois (sans aucune rentrée)`);
+    if (S.btc && S.btc.qty > 0 && opt.btc) { const v = S.btc.qty * opt.btc.eur; lines.push(`Bitcoin : ${m(v)} (${v - S.btc.cost >= 0 ? "+" : ""}${m(v - S.btc.cost)} par rapport au prix payé)`); }
     const f = forecast(S, kind === 'month' ? 4 : 2); lines.push(`Prévision fin ${f[f.length - 1].label} : ${m(f[f.length - 1].balance)}`);
     const next = S.subs.filter(s => diffDays(s.next, S.today) >= 0 && diffDays(s.next, S.today) <= (kind === 'month' ? 31 : 7));
     if (next.length) lines.push(`À venir : ${next.map(s => `${s.name} ${m(s.amount)} le ${dayName(s.next)}`).join(', ')}`);
@@ -211,15 +211,20 @@ async function btc() {
 const today = () => new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const pct = (x: number) => `${x >= 0 ? '+' : ''}${x.toFixed(1).replace('.', ',')} %`;
 
-const HELP = `🤖 <b>Commandes du bot Compta</b>
-/treso — récap de la trésorerie (soldes, prélèvements, prévision)
-/bitcoin — cours du Bitcoin et valeur de ton placement
-/prevu — rentrées et dépenses prévues
-/abos — prochains prélèvements
-/alertes — alertes du moment
-/commandes — cette liste
+const HELP = `<b><u>Commandes du bot Compta</u></b>
 
-Tu peux aussi écrire « @AlertesComptaTresorerie_bot recap ».`;
+• /treso : récap de la trésorerie (soldes, prélèvements, prévision)
+• /bitcoin : cours du Bitcoin et valeur du placement
+• /prevu : rentrées et dépenses prévues
+• /abos : prochains prélèvements
+• /alertes : alertes du moment
+• /commandes : cette liste
+
+<i>Tu peux aussi écrire « @AlertesComptaTresorerie_bot recap ».</i>`;
+const DOT: Record<string, string> = { danger: '🔴', warn: '🟠', good: '🟢', info: '🔵' };
+const H = (t: string) => `<b><u>${esc(t)}</u></b>`; // titre de section : gras souligné
+const li = (label: string, value: string, note = '') => `• ${esc(label)} : <b>${value}</b>${note ? ` <i>${esc(note)}</i>` : ''}`;
+const dlong = (iso: string, year = false) => new Date(iso + 'T12:00:00Z').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', ...(year ? { year: 'numeric' } : {}) });
 
 function cmdOf(text: string) {
   const t = text.toLowerCase();
@@ -237,35 +242,39 @@ function cmdOf(text: string) {
 async function answer(cmd: string) {
   if (cmd === 'help') return HELP;
   const [list, price] = await Promise.all([digests(), btc()]);
-  if (!list.length) return "Aucune donnée pour l'instant : active les alertes dans Réglages de l'appli.";
+  if (!list.length) return "<i>Aucune donnée pour l'instant : active les alertes dans Réglages de l'appli.</i>";
   const d = today(), m = (S: any, n: number) => A.money(n, S.currency);
+  const TITLE: Record<string, string> = { treso: 'Trésorerie', btc: 'Bitcoin', prevu: 'Prévu', abos: 'Prélèvements', alertes: 'Alertes' };
   const parts = list.map((S0: any) => {
-    const S = { ...S0, today: d }, L: string[] = [`📁 <b>${esc(S.name || 'Compta')}</b> <i>(données du ${new Date(S0.at).toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris' })})</i>`];
+    const S = { ...S0, today: d }, L: string[] = [H(`${TITLE[cmd]} · ${S.name || 'Compta'}`), `<i>Données du ${new Date(S0.at).toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris' })}</i>`, ''];
     if (cmd === 'treso') {
-      L.push(`💶 Argent sur les comptes : <b>${m(S, S.total)}</b>`);
-      S.accounts.forEach((a: any) => L.push(`   • ${esc(a.name)} : ${m(S, a.balance)}`));
+      L.push(`Argent sur les comptes : <b>${m(S, S.total)}</b>`);
+      S.accounts.forEach((a: any) => L.push(li(a.name, m(S, a.balance))));
       const next = S.subs.filter((s: any) => A.diffDays(s.next, d) >= 0 && A.diffDays(s.next, d) <= 31);
-      if (next.length) L.push(`🔁 Prélèvements sous 31 jours : ${m(S, next.reduce((t: number, s: any) => t + s.amount, 0))}`);
-      const f = A.forecast(S, 4); L.push(`🔮 Prévision fin ${f[3].label} : ${m(S, f[3].balance)} (si les rentrées prévues arrivent)`);
-      const au = A.autonomy(S); if (Number.isFinite(au)) L.push(`⏳ Autonomie : ${au.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} mois sans aucune rentrée`);
-      if (S.btc?.qty > 0 && price) L.push(`🪙 Bitcoin : ${m(S, S.btc.qty * price.eur)}`);
+      const f = A.forecast(S, 4), au = A.autonomy(S), ahead: string[] = [];
+      if (next.length) ahead.push(li('Prélèvements sous 31 jours', m(S, next.reduce((t: number, s: any) => t + s.amount, 0))));
+      ahead.push(li(`Prévision fin ${f[3].label}`, m(S, f[3].balance), '(si les rentrées prévues arrivent)'));
+      if (Number.isFinite(au)) ahead.push(li('Autonomie', `${au.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} mois`, 'sans aucune rentrée'));
+      if (S.btc?.qty > 0 && price) ahead.push(li('Bitcoin', m(S, S.btc.qty * price.eur)));
+      L.push('', H('À venir'), ...ahead);
     }
     if (cmd === 'btc') {
-      if (price) L.push(`🪙 1 BTC = <b>${A.money(price.eur)}</b> (${pct(price.ch24)} en 24 h)`); else L.push('🪙 Cours indisponible pour le moment.');
-      if (S.btc?.qty > 0 && price) { const v = S.btc.qty * price.eur; L.push(`Ton Bitcoin vaut ${m(S, v)} pour ${m(S, S.btc.cost)} payés, soit ${v - S.btc.cost >= 0 ? '+' : ''}${m(S, v - S.btc.cost)}.`); }
-      else L.push("Pas encore de Bitcoin dans l'appli.");
+      if (price) L.push(li('1 BTC', A.money(price.eur), `(${pct(price.ch24)} en 24 h)`)); else L.push('<i>Cours indisponible pour le moment.</i>');
+      if (S.btc?.qty > 0 && price) { const v = S.btc.qty * price.eur, g = v - S.btc.cost; L.push(li('Valeur de ton Bitcoin', m(S, v)), li('Prix payé', m(S, S.btc.cost)), li(g >= 0 ? 'Gain si tu vendais' : 'Perte si tu vendais', `${g >= 0 ? '+' : ''}${m(S, g)}`)); }
+      else L.push("<i>Pas encore de Bitcoin dans l'appli.</i>");
     }
     if (cmd === 'prevu') {
       const p = S.plans.filter((x: any) => x.date >= d).sort((a: any, b: any) => a.date.localeCompare(b.date));
-      L.push(...(p.length ? p.map((x: any) => `${x.type === 'income' ? '📥' : '📤'} ${esc(x.label)} : ${x.max && x.max !== x.min ? `${m(S, x.min)} à ${m(S, x.max)}` : m(S, x.min)}, vers le ${new Date(x.date + 'T12:00:00Z').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })}`) : ['Rien de prévu.']));
+      const show = (type: string, t: string) => { const q = p.filter((x: any) => (x.type === 'income') === (type === 'income')); if (q.length) L.push(H(t), ...q.map((x: any) => li(x.label, x.max && x.max !== x.min ? `${m(S, x.min)} à ${m(S, x.max)}` : m(S, x.min), `vers le ${dlong(x.date, true)}`)), ''); };
+      if (p.length) { show('income', 'Rentrées'); show('expense', 'Dépenses'); L.pop(); } else L.push('<i>Rien de prévu.</i>');
     }
     if (cmd === 'abos') {
       const s = [...S.subs].sort((a: any, b: any) => a.next.localeCompare(b.next));
-      L.push(...(s.length ? s.map((x: any) => `🔁 ${esc(x.name)} : ${m(S, x.amount)} le ${new Date(x.next + 'T12:00:00Z').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}`) : ['Aucun abonnement actif.']));
+      L.push(...(s.length ? s.map((x: any) => li(x.name, m(S, x.amount), `le ${dlong(x.next)}`)) : ['<i>Aucun abonnement actif.</i>']));
     }
     if (cmd === 'alertes') {
       const al = A.compute(S, { btc: price, staleDays: A.diffDays(d, new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date(S0.at))) });
-      L.push(...(al.length ? al.map((a: any) => `${a.icon} <b>${esc(a.title)}</b>${a.text ? ` — ${esc(a.text)}` : ''}`) : ['✅ Rien à signaler.']));
+      L.push(...(al.length ? al.map((a: any) => `${DOT[a.level] || '•'} <b>${esc(a.title)}</b>${a.text ? `\n<i>${esc(a.text)}</i>` : ''}`) : ['<i>Rien à signaler.</i>']));
     }
     return L.join('\n');
   });
