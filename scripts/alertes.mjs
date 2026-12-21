@@ -48,14 +48,29 @@ async function btcPrice() {
   return null;
 }
 const escHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// Telegram refuse les messages de plus de 4096 caractères : découpage par lignes
+function chunks(text, max = 3900) {
+  const out = []; let cur = '';
+  for (const line of text.split('\n')) {
+    const l = line.length > max ? line.slice(0, max - 1) + '…' : line;
+    if (cur && cur.length + l.length + 1 > max) { out.push(cur); cur = ''; }
+    cur += (cur ? '\n' : '') + l;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
 async function telegram(text) {
+  for (const part of chunks(text)) await sendOne(part);
+}
+async function sendOne(text) {
   if (DRY) { console.log('--- message (essai) ---\n' + text); return; }
   const r = await fetch(`https://api.telegram.org/bot${TG_TOKEN}/sendMessage`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_id: TG_CHAT, text, parse_mode: 'HTML', disable_web_page_preview: true }) });
   const j = await r.json().catch(() => ({}));
   if (!j.ok) throw new Error(`Telegram : ${j.description || r.status}`);
 }
 
-const today = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+const parisDay = d => new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+const today = parisDay(new Date());
 const weekday = new Date(today + 'T12:00:00Z').getUTCDay(); // 1 = lundi
 const ICON = { danger: '🔴', warn: '🟠', good: '🟢', info: '🔵' };
 
@@ -63,17 +78,22 @@ async function main() {
   const rows = DRY ? JSON.parse(env('DRY_DIGESTS') || '[]') : await sb('alert_digests?select=user_id,space,box,updated_at');
   const state = DRY ? {} : ((await sb('alert_state?k=eq.sent&select=v'))[0]?.v || {});
   const price = await btcPrice();
-  let sent = 0;
+  let sent = 0, failed = 0; const done = new Set();
+  try {
   for (const row of rows) {
+   try {
     let S; try { S = row.box ? await open(row.box) : row.snapshot; } catch (e) { console.log(`Résumé ignoré (${row.space}) : ${e.message}`); continue; }
-    const staleDays = A.diffDays(today, S.at.slice(0, 10));
+    const staleDays = A.diffDays(today, parisDay(new Date(S.at)));
     S = { ...S, today }; // les alertes se calculent à la date du jour
     const all = A.compute(S, { btc: price, staleDays });
-    const id = `${row.user_id || 'u'}:${row.space}`, mine = state[id] ||= {};
+    // un seul envoi par espace, même si plusieurs associés l'ont activé
+    const id = row.space === 'perso' ? `${row.user_id || 'u'}:perso` : row.space;
+    if (done.has(id)) continue; done.add(id);
+    const mine = state[id] ||= {};
     const fresh = all.filter(a => {
       if (MODE === 'test') return true;
       if (MODE === 'btc') return a.key.startsWith('btc:') && !mine[a.key];
-      const last = mine[a.key]; return !last || (a.level === 'danger' ? last < today : A.diffDays(today, last) >= 3);
+      const last = mine[a.key]; return !last || A.diffDays(today, last) >= A.repeatDays(a.key);
     });
     const parts = [];
     if (fresh.length) parts.push(fresh.map(a => `${ICON[a.level]} ${a.icon} <b>${escHtml(a.title)}</b>${a.text ? `\n     ${escHtml(a.text)}` : ''}`).join('\n'));
@@ -87,11 +107,15 @@ async function main() {
     await telegram(`${head}\n\n${parts.join('\n\n')}\n\n<a href="${APP_URL}">Ouvrir l'appli</a>`);
     if (MODE !== 'test') fresh.forEach(a => mine[a.key] = today);
     sent++;
+   } catch (e) { failed++; console.error(`Espace ${row.space} : ${e.message}`); }
   }
+  } finally {
   // Nettoyage : on oublie les alertes envoyées il y a plus de 60 jours
   for (const id of Object.keys(state)) for (const k of Object.keys(state[id])) if (A.diffDays(today, state[id][k]) > 60) delete state[id][k];
   if (!DRY && MODE !== 'test') await sb('alert_state', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify({ k: 'sent', v: state, updated_at: new Date().toISOString() }) });
+  }
   if (MODE === 'test' && !rows.length) await telegram("🧪 TEST · 🔔 <b>Compta</b>\nLe robot fonctionne, mais aucun résumé n'est encore enregistré : active les alertes dans Réglages de l'appli.");
-  console.log(`${MODE} : ${rows.length} résumé(s), ${sent} message(s) envoyé(s), Bitcoin ${price ? price.eur + ' €' : 'indisponible'}`);
+  console.log(`${MODE} : ${rows.length} résumé(s), ${sent} message(s) envoyé(s), ${failed} échec(s), Bitcoin ${price ? price.eur + ' €' : 'indisponible'}`);
+  if (failed) process.exitCode = 1;
 }
 main().catch(e => { console.error(e.message); process.exit(1); });

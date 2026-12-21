@@ -111,7 +111,11 @@ function migrate(d) {
   // Ajoute les nouveaux types de widgets éventuels (désactivés)
   Object.keys(WIDGETS).forEach(t => { if (!d.widgets.some(w => w.type === t)) d.widgets.push({ type: t, on: false }); });
   // v2 des widgets : alertes, prévisions et placements affichés une première fois
-  if ((d.wv || 0) < 2) { ['alerts', 'plans', 'invest', 'forecast'].forEach(t => { const w = d.widgets.find(x => x.type === t); if (w) w.on = true; }); d.wv = 2; }
+  if ((d.wv || 0) < 2) { // nouveaux blocs affichés juste après les indicateurs clés
+    const add = ['alerts', 'forecast', 'invest', 'plans'].map(t => d.widgets.find(x => x.type === t)).filter(Boolean);
+    d.widgets = d.widgets.filter(w => !add.includes(w)); add.forEach(w => w.on = true);
+    const at = d.widgets.findIndex(w => w.type === 'kpis') + 1; d.widgets.splice(at, 0, ...add); d.wv = 2;
+  }
   return d;
 }
 
@@ -368,7 +372,7 @@ function enterApp() {
 function buildNav() {
   const items = NAV.filter(([k]) => k !== 'partners' || isBiz());
   $('#nav').innerHTML = items.map(([k, l, i]) => `<button class="nav-item" data-go="${k}">${i}<span>${l}</span></button>`).join('');
-  const mob = isBiz() ? ['dashboard', 'transactions', 'partners', 'accounts', 'settings'] : ['dashboard', 'transactions', 'accounts', 'budgets', 'settings'];
+  const mob = isBiz() ? ['dashboard', 'transactions', 'partners', 'accounts', 'settings'] : ['dashboard', 'transactions', 'accounts', 'placements', 'settings'];
   $('#bottom-nav').innerHTML = items.filter(n => mob.includes(n[0])).map(([k, l, i]) => `<button class="nav-item" data-go="${k}">${i}<span>${l.split(' ')[0]}</span></button>`).join('');
   renderSwitcher();
 }
@@ -524,7 +528,9 @@ const WIDGETS = {
     const total = totalBalance(), prevTotal = totalBalance(shiftMonth(curMonth, -1) + '-31');
     const d = (a, b, inv) => { if (!b) return ''; const p = (a - b) / Math.abs(b) * 100; const good = inv ? p <= 0 : p >= 0; return `<span class="delta ${good ? 'pos' : 'neg'}">${p >= 0 ? '▲' : '▼'} ${Math.abs(p).toFixed(0)} % vs mois préc.</span>`; };
     return `<div class="kpis">
-      <div class="card kpi hero click" data-go="accounts" style="--c:var(--a1)"><div class="ico">💎</div><div class="lbl">Patrimoine total</div><div class="val" data-count="${total}"></div>${d(total, prevTotal)}</div>
+      ${(() => { const pf = portfolio(), btc = pf.value || 0; return btc > 0
+        ? `<div class="card kpi hero click" data-go="accounts" style="--c:var(--a1)" title="Patrimoine = argent sur tes comptes + valeur actuelle de ton Bitcoin"><div class="ico">💎</div><div class="lbl">Patrimoine total</div><div class="val" data-count="${total + btc}"></div><span class="delta">dont ${fmt0(total)} en euros et ${fmt0(btc)} en Bitcoin</span></div>`
+        : `<div class="card kpi hero click" data-go="accounts" style="--c:var(--a1)" title="Argent disponible sur tes comptes"><div class="ico">💎</div><div class="lbl">Trésorerie</div><div class="val" data-count="${total}"></div>${d(total, prevTotal)}</div>`; })()}
       <div class="card kpi click" data-go="transactions" style="--c:var(--pos)"><div class="ico">↗️</div><div class="lbl">Revenus · ${monthLabel(curMonth, { month: 'long' })}</div><div class="val pos" data-count="${inc}"></div>${d(inc, pInc)}</div>
       <div class="card kpi click" data-go="transactions" style="--c:var(--neg)"><div class="ico">↘️</div><div class="lbl">Dépenses · ${monthLabel(curMonth, { month: 'long' })}</div><div class="val neg" data-count="${exp}"></div>${d(exp, pExp, true)}</div>
       <div class="card kpi" style="--c:var(--a2)"><div class="ico">⚖️</div><div class="lbl">Résultat du mois</div><div class="val ${inc - exp >= 0 ? 'pos' : 'neg'}" data-count="${inc - exp}"></div><span class="delta">${inc ? ((inc - exp) / inc * 100).toFixed(0) + " % d'épargne" : '—'}</span></div>
@@ -924,8 +930,8 @@ const ACTIONS = {
   'show-code': (_, el) => { const c = personal.D.spaceCodes?.[active]; el.closest('.code-box').querySelector('code').textContent = c || '—'; },
   'copy-code': async () => { const c = personal.D.spaceCodes?.[active]; try { await navigator.clipboard.writeText(c); toast('📋 Code copié'); } catch { toast(c); } },
   'rename-space': () => { const m = curMeta(); openForm({ title: "Renommer l'espace", icon: '🏢', values: { name: m.name }, fields: [{ name: 'name', label: 'Nom', required: true }], onSave(v) { Vault.renameSpace(m.id, v.name.trim()).then(() => { m.name = v.name.trim(); renderSwitcher(); render(); toast('Renommé'); }).catch(e => toast('⚠️ ' + e.message)); } }); },
-  'leave-space': async () => { if (!confirm('Quitter cet espace ? Vous n\'y aurez plus accès.')) return; try { await flush(); await Vault.removeMember(active, me.uid); const id = active; spaceList = spaceList.filter(s => s.id !== id); delete opened[id]; delete personal.D.spaceCodes?.[id]; await switchSpace('perso'); persist(); } catch (e) { toast('⚠️ ' + e.message); } },
-  'delete-space': async () => { const m = curMeta(); if (prompt(`Suppression DÉFINITIVE de « ${m.name} » et de toutes ses données, pour tous les membres. Tapez le nom de l'espace pour confirmer :`) !== m.name) return; try { await Vault.deleteSpace(m.id); spaceList = spaceList.filter(s => s.id !== m.id); delete opened[m.id]; delete personal.D.spaceCodes?.[m.id]; pending = null; clearTimeout(saveTimer); await switchSpace('perso'); persist(); toast('Espace supprimé'); } catch (e) { toast('⚠️ ' + e.message); } },
+  'leave-space': async () => { if (!confirm('Quitter cet espace ? Vous n\'y aurez plus accès.')) return; try { await flush(); await Vault.removeMember(active, me.uid); const id = active; dropDigest(id); delete personal.D.alertSpaces?.[id]; spaceList = spaceList.filter(s => s.id !== id); delete opened[id]; delete personal.D.spaceCodes?.[id]; await switchSpace('perso'); persist(); } catch (e) { toast('⚠️ ' + e.message); } },
+  'delete-space': async () => { const m = curMeta(); if (prompt(`Suppression DÉFINITIVE de « ${m.name} » et de toutes ses données, pour tous les membres. Tapez le nom de l'espace pour confirmer :`) !== m.name) return; try { await Vault.deleteSpace(m.id); dropDigest(m.id); delete personal.D.alertSpaces?.[m.id]; spaceList = spaceList.filter(s => s.id !== m.id); delete opened[m.id]; delete personal.D.spaceCodes?.[m.id]; pending = null; clearTimeout(saveTimer); await switchSpace('perso'); persist(); toast('Espace supprimé'); } catch (e) { toast('⚠️ ' + e.message); } },
   export: async () => { const blob = new Blob([await Vault.exportRecord(curStore())], { type: 'application/json' }); download(blob, `compta-${active === 'perso' ? 'perso' : curMeta().name}-${todayStr()}.json`); },
   csv: () => {
     const rows = [['Date', 'Type', 'Libellé', 'Catégorie', 'Compte', 'Vers compte', 'Montant', 'Note']].concat([...D.transactions].sort((a, b) => a.date.localeCompare(b.date)).map(t => [t.date, { income: 'Revenu', expense: 'Dépense', transfer: 'Virement' }[t.type], t.label, t.category || '', acc(t.accountId)?.name || '', acc(t.toAccountId)?.name || '', (t.type === 'expense' ? -t.amount : t.amount).toString().replace('.', ','), t.note || '']));
@@ -935,9 +941,9 @@ const ACTIONS = {
     try { setSync('saving'); await flush(); await Vault.changePassword(personal.store, p, personal.D); pass = p; setSync('ok'); $('#s-pass').value = $('#s-pass2').value = ''; toast('🔐 Mot de passe changé'); } catch (e) { setSync('err'); toast(e.message); } },
   wipe: () => {
     if (!confirm(`Effacer TOUTES les données de ${active === 'perso' ? 'votre espace personnel' : `l'espace « ${curMeta().name} » (pour tous les membres)`} ? Action irréversible.`)) return;
-    const keep = { currency: D.currency, spaceCodes: D.spaceCodes, alertKey: D.alertKey, telegram: D.telegram };
+    const keep = { currency: D.currency, spaceCodes: D.spaceCodes, alertKey: D.alertKey, alertSpaces: D.alertSpaces };
     const fresh = isBiz() ? emptyBusiness(D.partners.map(p => p.name)) : emptyData();
-    D = Object.assign(fresh, keep); ['spaceCodes', 'alertKey', 'telegram'].forEach(k => D[k] === undefined && delete D[k]);
+    D = Object.assign(fresh, keep); ['spaceCodes', 'alertKey', 'alertSpaces'].forEach(k => D[k] === undefined && delete D[k]);
     (active === 'perso' ? personal : opened[active]).D = D; commit('Données effacées');
   },
   demo: () => { if ((D.accounts.length || D.transactions.length) && !confirm("Ajouter des données d'exemple à vos données actuelles ?")) return; loadDemo(); commit("✨ Données d'exemple ajoutées"); },

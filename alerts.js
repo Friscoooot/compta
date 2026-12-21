@@ -57,8 +57,9 @@
     const out = []; let bal = S.total; const ym0 = S.today.slice(0, 7);
     for (let i = 0; i < n; i++) {
       const ym = shiftYm(ym0, i), from = i === 0 ? S.today : ym + '-01', to = monthEnd(ym);
-      const subs = sum(S.subs, s => occurrences(s, i > 0 ? from : s.auto ? S.today : '0000-01-01', to).length * s.amount); // mois en cours : échéances manuelles en retard incluses
-      const plans = S.plans.filter(p => p.date >= S.today && p.date >= from && p.date <= to);
+      const subs = sum(S.subs, s => occurrences(s, i > 0 ? from : '0000-01-01', to).length * s.amount); // mois en cours : échéances déjà passées mais pas encore enregistrées incluses
+      // rentrées : seulement à venir ; dépenses prévues dépassées depuis moins de 15 jours : encore dues (mois en cours)
+      const plans = S.plans.filter(p => (p.date >= S.today && p.date >= from && p.date <= to) || (i === 0 && p.type === 'expense' && p.date < S.today && diffDays(S.today, p.date) <= 15));
       const pin = sum(plans.filter(p => p.type === 'income'), p => p.min), pout = sum(plans.filter(p => p.type === 'expense'), p => Math.max(p.min, p.max || 0));
       bal = r2(bal - subs + pin - pout);
       out.push({ ym, balance: bal, subs: r2(subs), plansIn: r2(pin), plansOut: r2(pout), label: monthName(ym) });
@@ -74,15 +75,21 @@
     S.accounts.filter(a => a.balance < -0.004).forEach(a => push(`neg:${a.name}`, 'danger', '🚨', `${a.name} est à découvert`, `Solde : ${m(a.balance)}`));
     if (S.lowCash > 0 && S.total < S.lowCash) push('low', 'danger', '🚨', 'Trésorerie sous ton seuil', `${m(S.total)} pour un seuil de ${m(S.lowCash)}`);
     // 2. Prélèvements des 3 prochains jours, et ceux en retard (non automatiques)
+    // Prélèvements des 3 prochains jours, regroupés par date
+    const soon = {}; S.subs.forEach(s => { const n = diffDays(s.next, today); if (n >= 0 && n <= 3) (soon[s.next] ||= []).push(s); });
+    Object.entries(soon).forEach(([d, l]) => { const n = diffDays(d, today), tot = sum(l, s => s.amount);
+      push(`sub:${d}:${r2(tot)}`, 'warn', '🔁', l.length > 1 ? `${l.length} prélèvements ${rel(n)} : ${m(tot)}` : `Prélèvement ${l[0].name} ${rel(n)}`, l.length > 1 ? l.map(s => `${s.name} ${m(s.amount)}`).join(', ') : `${m(l[0].amount)} le ${dayName(d)}`); });
+    // Un compte qui ne couvre pas ses prélèvements des 7 prochains jours
+    S.accounts.forEach(a => { const due = sum(S.subs.filter(s => s.account === a.name), s => occurrences(s, today, addDays(today, 7)).length * s.amount);
+      if (due > 0 && a.balance < due) push(`cover:${a.name}:${today}`, 'danger', '💸', `${a.name} ne couvre pas les prélèvements à venir`, `${m(due)} à prélever sous 7 jours, solde ${m(a.balance)}`); });
     S.subs.forEach(s => {
       const n = diffDays(s.next, today);
-      if (n >= 0 && n <= 3) push(`sub:${s.name}:${s.next}`, 'warn', '🔁', `Prélèvement ${s.name} ${rel(n)}`, `${m(s.amount)} le ${dayName(s.next)}`);
-      else if (n < 0 && !s.auto) push(`late:${s.name}:${s.next}`, 'warn', '⏰', `${s.name} : échéance passée`, `Prévue le ${dayName(s.next)} (${m(s.amount)}). Pense à cliquer « Payé ».`);
+      if (n < 0 && !s.auto) push(`late:${s.name}:${s.next}`, 'warn', '⏰', `${s.name} : échéance passée`, `Prévue le ${dayName(s.next)} (${m(s.amount)}). Pense à cliquer « Payé ».`);
     });
     // 3. Rentrées / dépenses prévues dans les 30 jours, ou dépassées depuis moins de 15 jours
     S.plans.forEach(p => {
       const n = diffDays(p.date, today), amt = p.max && p.max !== p.min ? `${m(p.min)} à ${m(p.max)}` : m(p.min);
-      if (n >= 0 && n <= 30) push(`plan:${p.label}:${p.date}`, 'info', p.type === 'income' ? '📥' : '📤', `${p.type === 'income' ? 'Rentrée' : 'Dépense'} prévue ${rel(n)} : ${p.label}`, `${amt}, vers le ${dayName(p.date)}`);
+      if (n >= 0 && n <= 30) push(`plan${n <= 3 ? '3' : ''}:${p.label}:${p.date}`, 'info', p.type === 'income' ? '📥' : '📤', `${p.type === 'income' ? 'Rentrée' : 'Dépense'} prévue ${rel(n)} : ${p.label}`, `${amt}, vers le ${dayName(p.date)}`);
       else if (n < 0 && n >= -15) push(`planlate:${p.label}:${p.date}`, 'warn', '🗓️', `${p.label} : date prévue dépassée`, `Prévu le ${dayName(p.date)}. Saisis l'opération réelle ou décale la date.`);
     });
     const recent = S.tx.filter(t => diffDays(today, t.date) >= 0 && diffDays(today, t.date) <= 7);
@@ -98,10 +105,10 @@
     const last14 = S.tx.filter(t => (t.type === 'income' || t.type === 'expense') && diffDays(today, t.date) <= 14 && diffDays(today, t.date) >= 0).sort((a, b) => a.date.localeCompare(b.date));
     const seen = new Set();
     for (let i = 0; i < last14.length; i++) for (let j = i + 1; j < last14.length; j++) {
-      const a = last14[i], b = last14[j];
-      if (a.type === b.type && a.amount === b.amount && a.label.trim().toLowerCase() === b.label.trim().toLowerCase() && Math.abs(diffDays(b.date, a.date)) <= 2) {
-        const k = `dup:${a.label.toLowerCase()}:${a.amount}:${b.date}`; if (seen.has(k)) continue; seen.add(k);
-        push(k, 'warn', '👯', `Doublon possible : ${a.label}`, `${m(a.amount)} saisi le ${dayName(a.date)} et le ${dayName(b.date)}`);
+      const a = last14[i], b = last14[j], lbl = a.label.trim().toLowerCase();
+      if (lbl && a.type === b.type && a.amount === b.amount && lbl === b.label.trim().toLowerCase() && Math.abs(diffDays(b.date, a.date)) <= 2) {
+        const g = `${a.type}:${lbl}:${a.amount}`; if (seen.has(g)) continue; seen.add(g); // une seule alerte par groupe (libellé, montant)
+        push(`dup:${g}:${a.date}`, 'warn', '👯', `Doublon possible : ${a.label}`, `${m(a.amount)} saisi le ${dayName(a.date)} et le ${dayName(b.date)}`);
       }
     }
     // 7. Budgets
@@ -123,9 +130,11 @@
       const val = S.btc.qty * p.eur;
       push(`btc:${today}:${p.ch24 > 0 ? 'up' : 'down'}`, p.ch24 > 0 ? 'good' : 'warn', p.ch24 > 0 ? '🚀' : '🔻', `Bitcoin ${p.ch24 > 0 ? '+' : ''}${p.ch24.toFixed(1).replace('.', ',')} % en 24 h`, `Ton BTC vaut ${m(val)} (coût ${m(S.btc.cost)}, ${val - S.btc.cost >= 0 ? '+' : ''}${m(val - S.btc.cost)}).`);
     }
+    // 11 bis. Bitcoin sous le prix payé (une fois par mois)
+    if (p && S.btc && S.btc.qty > 0 && S.btc.cost > 0 && S.btc.qty * p.eur < S.btc.cost * 0.9) push(`btcunder:${today.slice(0, 7)}`, 'info', '📉', 'Ton Bitcoin vaut moins que ce que tu as payé', `Valeur ${m(S.btc.qty * p.eur)} pour ${m(S.btc.cost)} payés. Ce n'est une perte que si tu vends.`);
     // 12. Rappel de saisie
     const lastTx = S.tx.reduce((a, t) => t.date > a ? t.date : a, '');
-    if (opt.staleDays != null && opt.staleDays >= 7) push(`stale:${today}`, 'info', '✍️', `Pas de mise à jour depuis ${opt.staleDays} jours`, "Ouvre l'appli pour saisir tes dernières opérations.");
+    if (opt.staleDays != null && opt.staleDays >= 7) push(`stale:${S.at.slice(0, 10)}`, 'info', '✍️', `Pas de mise à jour depuis ${opt.staleDays} jours`, "Ouvre l'appli pour saisir tes dernières opérations.");
     else if (lastTx && diffDays(today, lastTx) >= 14) push(`idle:${lastTx}`, 'info', '✍️', 'Aucune opération depuis 2 semaines', `Dernière saisie : ${dayName(lastTx)}. Rien d'oublié ?`);
     const order = { danger: 0, warn: 1, good: 2, info: 3 };
     return A.sort((a, b) => order[a.level] - order[b.level]);
@@ -141,15 +150,18 @@
     const cats = {}; tx.filter(t => t.type === 'expense').forEach(t => cats[t.category] = (cats[t.category] || 0) + t.amount);
     const top = Object.entries(cats).sort((a, b) => b[1] - a[1]).slice(0, 3);
     if (top.length) lines.push(`Top dépenses : ${top.map(([c, v]) => `${c} ${m(v)}`).join(', ')}`);
-    lines.push(`Trésorerie : ${m(S.total)}`);
-    const au = autonomy(S); if (Number.isFinite(au)) lines.push(`Autonomie : ${au.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} mois`);
-    if (S.btc && S.btc.qty > 0 && opt.btc) { const v = S.btc.qty * opt.btc.eur; lines.push(`Bitcoin : ${m(v)} (${v - S.btc.cost >= 0 ? '+' : ''}${m(v - S.btc.cost)})`); }
+    lines.push(`Argent sur les comptes : ${m(S.total)}`);
+    const au = autonomy(S); if (Number.isFinite(au)) lines.push(`Autonomie : ${au.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} mois sans aucune rentrée`);
+    if (S.btc && S.btc.qty > 0 && opt.btc) { const v = S.btc.qty * opt.btc.eur; lines.push(`Bitcoin : vaut ${m(v)}, soit ${v - S.btc.cost >= 0 ? '+' : ''}${m(v - S.btc.cost)} par rapport au prix payé`); }
     const f = forecast(S, kind === 'month' ? 4 : 2); lines.push(`Prévision fin ${f[f.length - 1].label} : ${m(f[f.length - 1].balance)}`);
     const next = S.subs.filter(s => diffDays(s.next, S.today) >= 0 && diffDays(s.next, S.today) <= (kind === 'month' ? 31 : 7));
     if (next.length) lines.push(`À venir : ${next.map(s => `${s.name} ${m(s.amount)} le ${dayName(s.next)}`).join(', ')}`);
     return { title: kind === 'month' ? `Bilan de ${range[2]}` : 'Bilan de la semaine', lines };
   }
 
-  const api = { compute, forecast, autonomy, burn, summary, money, addDays, addMonths, diffDays, monthName, occurrences };
+  // Politique d'envoi Telegram : nombre de jours avant de renvoyer la même alerte (Infinity = une seule fois)
+  const REPEAT = { cover: Infinity, neg: 3, low: 3, fneg: 7, late: 7, planlate: 7, bud: 7, bud90: Infinity, auto: 7 };
+  const repeatDays = key => REPEAT[key.split(':')[0]] ?? Infinity;
+  const api = { repeatDays, compute, forecast, autonomy, burn, summary, money, addDays, addMonths, diffDays, monthName, occurrences };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.ComptaAlerts = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
