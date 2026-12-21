@@ -709,7 +709,7 @@ const VIEWS = {
       const cards = st.map(({ p, s }) => `<div class="card partner" style="--c:${p.color}">
         <div class="p-head"><div class="p-av">${p.emoji}</div><div><div class="p-name">${esc(p.name)}</div><div class="muted small">${(shareOf(p) * 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} % des parts${p.salary ? ` · salaire ${fmt0(p.salary)}/mois` : ''}</div></div></div>
         <div class="p-share"><span class="muted small">Part du bénéfice · ${perLabel}</span><div class="val ${profit < 0 ? 'neg' : ''}" data-count="${profit * shareOf(p)}"></div>
-          ${D.target && per !== 'all' ? (() => { const goal = D.target * (per === 'year' ? 12 : 1), v = profit * shareOf(p), q = Math.max(0, Math.min(1, v / goal)); return `${bar(q * 100, p.color)}<div class="muted tiny" style="margin-top:5px">🎯 Objectif ${fmtR(goal)} · ${Math.round(v / goal * 100)} %${v >= goal ? ' · al-hamdulillah ✨' : ''}</div>`; })() : ''}</div>
+          ${D.target && per !== 'all' ? (() => { const goal = D.target * (per === 'year' ? 12 : 1), v = profit * shareOf(p), q = Math.max(0, Math.min(1, v / goal)); return `${bar(q * 100, p.color)}<div class="muted tiny" style="margin-top:5px">🎯 Objectif ${fmtR(goal)} · ${Math.round(v / goal * 100)} %${v >= goal ? ' · al-hamdulillah' : ''}</div>`; })() : ''}</div>
         <div class="p-sec">Bénéfices <span class="faint">(depuis le début)</span></div>
         ${line('Sa part des bénéfices', s.share)}${line('Déjà versé', -s.dividends, 'muted')}${line('Reste à toucher', s.toCollect, s.toCollect < 0 ? 'neg strong' : 'strong', s.toCollect < 0 ? 'A reçu plus que sa part : à compenser' : '')}
         <div class="p-sec">Avances & apports</div>
@@ -850,7 +850,7 @@ const VIEWS = {
           <label class="field"><span>Confirmer</span><input type="password" id="s-pass2" autocomplete="new-password"></label>
           <button class="btn" data-act="change-pass">Changer le mot de passe</button>` : '<p class="muted small" style="margin-top:0">Le mot de passe de votre compte se change depuis votre espace 👤 Personnel.</p>'}
           <p class="muted tiny">Déconnexion automatique après 15 minutes d'inactivité. ⚠ Sans votre mot de passe, les données ne peuvent pas être récupérées.</p></div>
-        <div class="card w-12"><div class="card-h"><h3>🧪 Données</h3></div><div class="row" style="justify-content:flex-start"><button class="btn" data-act="demo">✨ Charger des données d'exemple</button><button class="btn danger" data-act="wipe">🗑 Tout effacer</button></div></div>
+        <div class="card w-12"><div class="card-h"><h3>🧪 Données</h3></div><div class="row" style="justify-content:flex-start"><button class="btn" data-act="demo">📋 Charger des données d'exemple</button><button class="btn danger" data-act="wipe">🗑 Tout effacer</button></div></div>
       </div>`;
     },
     after() {
@@ -946,7 +946,7 @@ const ACTIONS = {
     D = Object.assign(fresh, keep); ['spaceCodes', 'alertKey', 'alertSpaces'].forEach(k => D[k] === undefined && delete D[k]);
     (active === 'perso' ? personal : opened[active]).D = D; commit('Données effacées');
   },
-  demo: () => { if ((D.accounts.length || D.transactions.length) && !confirm("Ajouter des données d'exemple à vos données actuelles ?")) return; loadDemo(); commit("✨ Données d'exemple ajoutées"); },
+  demo: () => { if ((D.accounts.length || D.transactions.length) && !confirm("Ajouter des données d'exemple à vos données actuelles ?")) return; loadDemo(); commit("Données d'exemple ajoutées"); },
 };
 function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
 
