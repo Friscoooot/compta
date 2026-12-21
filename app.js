@@ -104,11 +104,18 @@ function migrate(d) {
   d.accounts.forEach((a, i) => { a.color ??= COLORS[i % COLORS.length]; a.emoji ??= { Courant: '💳', 'Épargne': '🐷', Livret: '🏦', Investissement: '📈', 'Espèces': '💵' }[a.kind] || '💳'; });
   d.subscriptions.forEach(s => { s.emoji ??= '🔁'; s.auto ??= false; });
   d.goals ??= [];
+  d.investments ??= []; d.plans ??= [];
   d.formulas ??= DEFAULT_FORMULAS.map(f => ({ id: uid(), ...f }));
   d.widgets ??= DEFAULT_WIDGETS.map(type => ({ type, on: true }));
   if (d.partners) { d.target ??= 3000; if (!d.widgets.some(w => w.type === 'mission')) d.widgets.unshift({ type: 'mission', on: true }); }
   // Ajoute les nouveaux types de widgets éventuels (désactivés)
   Object.keys(WIDGETS).forEach(t => { if (!d.widgets.some(w => w.type === t)) d.widgets.push({ type: t, on: false }); });
+  // v2 des widgets : alertes, prévisions et placements affichés une première fois
+  if ((d.wv || 0) < 2) { // nouveaux blocs affichés juste après les indicateurs clés
+    const add = ['alerts', 'forecast', 'invest', 'plans'].map(t => d.widgets.find(x => x.type === t)).filter(Boolean);
+    d.widgets = d.widgets.filter(w => !add.includes(w)); add.forEach(w => w.on = true);
+    const at = d.widgets.findIndex(w => w.type === 'kpis') + 1; d.widgets.splice(at, 0, ...add); d.wv = 2;
+  }
   return d;
 }
 
@@ -125,7 +132,7 @@ function balanceOf(a, until = '9999-12-31') {
     t.type === 'income' && t.accountId === a.id ? t.amount :
     t.type === 'expense' && t.accountId === a.id && !t.paidBy ? -t.amount :
     t.type === 'transfer' ? (t.accountId === a.id ? -t.amount : t.toAccountId === a.id ? t.amount : 0) :
-    t.type === 'partner' && t.accountId === a.id ? (t.kind === 'apport' ? t.amount : -t.amount) : 0);
+    t.type === 'partner' && t.accountId === a.id ? (t.kind === 'apport' ? t.amount : -t.amount) : 0) + invFlow(a.id, until);
 }
 const partnerTotal = () => sum(D.partners || [], p => p.parts) || 1;
 const shareOf = p => p.parts / partnerTotal();
@@ -267,7 +274,7 @@ async function doSave(store, key) {
       toast('🔀 Fusionné avec les modifications d\'un autre appareil');
       if (JSON.stringify(holder.D) !== JSON.stringify(r.merged)) return doSave(store, key);
     }
-    setSync('ok');
+    setSync('ok'); scheduleDigest(key);
   } catch (e) { setSync('err'); toast('⚠️ ' + e.message); }
 }
 async function flush() { if (pending) { clearTimeout(saveTimer); const p = pending; pending = null; await doSave(p.store, p.key); } else if (saving) await saving; }
@@ -360,11 +367,12 @@ function enterApp() {
   const auto = processAutoSubs();
   go(location.hash.slice(1) || 'dashboard');
   if (auto) { toast(`🔁 ${auto} prélèvement(s) automatique(s) enregistré(s)`); persist(); }
+  scheduleDigest('perso');
 }
 function buildNav() {
   const items = NAV.filter(([k]) => k !== 'partners' || isBiz());
   $('#nav').innerHTML = items.map(([k, l, i]) => `<button class="nav-item" data-go="${k}">${i}<span>${l}</span></button>`).join('');
-  const mob = isBiz() ? ['dashboard', 'transactions', 'partners', 'accounts', 'settings'] : ['dashboard', 'transactions', 'accounts', 'budgets', 'settings'];
+  const mob = isBiz() ? ['dashboard', 'transactions', 'partners', 'accounts', 'settings'] : ['dashboard', 'transactions', 'accounts', 'placements', 'settings'];
   $('#bottom-nav').innerHTML = items.filter(n => mob.includes(n[0])).map(([k, l, i]) => `<button class="nav-item" data-go="${k}">${i}<span>${l.split(' ')[0]}</span></button>`).join('');
   renderSwitcher();
 }
@@ -520,7 +528,9 @@ const WIDGETS = {
     const total = totalBalance(), prevTotal = totalBalance(shiftMonth(curMonth, -1) + '-31');
     const d = (a, b, inv) => { if (!b) return ''; const p = (a - b) / Math.abs(b) * 100; const good = inv ? p <= 0 : p >= 0; return `<span class="delta ${good ? 'pos' : 'neg'}">${p >= 0 ? '▲' : '▼'} ${Math.abs(p).toFixed(0)} % vs mois préc.</span>`; };
     return `<div class="kpis">
-      <div class="card kpi hero click" data-go="accounts" style="--c:var(--a1)"><div class="ico">💎</div><div class="lbl">Patrimoine total</div><div class="val" data-count="${total}"></div>${d(total, prevTotal)}</div>
+      ${(() => { const pf = portfolio(), btc = pf.value || 0; return btc > 0
+        ? `<div class="card kpi hero click" data-go="accounts" style="--c:var(--a1)" title="Patrimoine = argent sur tes comptes + valeur actuelle de ton Bitcoin"><div class="ico">💎</div><div class="lbl">Patrimoine total</div><div class="val" data-count="${total + btc}"></div><span class="delta">dont ${fmt0(total)} en euros et ${fmt0(btc)} en Bitcoin</span></div>`
+        : `<div class="card kpi hero click" data-go="accounts" style="--c:var(--a1)" title="Argent disponible sur tes comptes"><div class="ico">💎</div><div class="lbl">Trésorerie</div><div class="val" data-count="${total}"></div>${d(total, prevTotal)}</div>`; })()}
       <div class="card kpi click" data-go="transactions" style="--c:var(--pos)"><div class="ico">↗️</div><div class="lbl">Revenus · ${monthLabel(curMonth, { month: 'long' })}</div><div class="val pos" data-count="${inc}"></div>${d(inc, pInc)}</div>
       <div class="card kpi click" data-go="transactions" style="--c:var(--neg)"><div class="ico">↘️</div><div class="lbl">Dépenses · ${monthLabel(curMonth, { month: 'long' })}</div><div class="val neg" data-count="${exp}"></div>${d(exp, pExp, true)}</div>
       <div class="card kpi" style="--c:var(--a2)"><div class="ico">⚖️</div><div class="lbl">Résultat du mois</div><div class="val ${inc - exp >= 0 ? 'pos' : 'neg'}" data-count="${inc - exp}"></div><span class="delta">${inc ? ((inc - exp) / inc * 100).toFixed(0) + " % d'épargne" : '—'}</span></div>
@@ -855,7 +865,7 @@ const VIEWS = {
         if (!data) { const s = prompt('Fichier chiffré avec un autre mot de passe ou code. Saisissez-le :'); if (s) try { data = await Vault.importRecord(s, text); } catch {} }
         if (!data) return toast('Import impossible : fichier invalide ou secret incorrect.');
         if (!confirm('Remplacer toutes les données de cet espace par celles du fichier ?')) return;
-        const keep = active === 'perso' ? { spaceCodes: { ...(data.spaceCodes || {}), ...(D.spaceCodes || {}) } } : {};
+        const keep = active === 'perso' ? { spaceCodes: { ...(data.spaceCodes || {}), ...(D.spaceCodes || {}) }, alertKey: D.alertKey || data.alertKey } : {};
         D = migrate(Object.assign(data, keep)); (active === 'perso' ? personal : opened[active]).D = D; commit('✅ Données importées');
       };
       if (active !== 'perso') Vault.members(active).then(list => {
@@ -920,8 +930,8 @@ const ACTIONS = {
   'show-code': (_, el) => { const c = personal.D.spaceCodes?.[active]; el.closest('.code-box').querySelector('code').textContent = c || '—'; },
   'copy-code': async () => { const c = personal.D.spaceCodes?.[active]; try { await navigator.clipboard.writeText(c); toast('📋 Code copié'); } catch { toast(c); } },
   'rename-space': () => { const m = curMeta(); openForm({ title: "Renommer l'espace", icon: '🏢', values: { name: m.name }, fields: [{ name: 'name', label: 'Nom', required: true }], onSave(v) { Vault.renameSpace(m.id, v.name.trim()).then(() => { m.name = v.name.trim(); renderSwitcher(); render(); toast('Renommé'); }).catch(e => toast('⚠️ ' + e.message)); } }); },
-  'leave-space': async () => { if (!confirm('Quitter cet espace ? Vous n\'y aurez plus accès.')) return; try { await flush(); await Vault.removeMember(active, me.uid); const id = active; spaceList = spaceList.filter(s => s.id !== id); delete opened[id]; delete personal.D.spaceCodes?.[id]; await switchSpace('perso'); persist(); } catch (e) { toast('⚠️ ' + e.message); } },
-  'delete-space': async () => { const m = curMeta(); if (prompt(`Suppression DÉFINITIVE de « ${m.name} » et de toutes ses données, pour tous les membres. Tapez le nom de l'espace pour confirmer :`) !== m.name) return; try { await Vault.deleteSpace(m.id); spaceList = spaceList.filter(s => s.id !== m.id); delete opened[m.id]; delete personal.D.spaceCodes?.[m.id]; pending = null; clearTimeout(saveTimer); await switchSpace('perso'); persist(); toast('Espace supprimé'); } catch (e) { toast('⚠️ ' + e.message); } },
+  'leave-space': async () => { if (!confirm('Quitter cet espace ? Vous n\'y aurez plus accès.')) return; try { await flush(); await Vault.removeMember(active, me.uid); const id = active; dropDigest(id); delete personal.D.alertSpaces?.[id]; spaceList = spaceList.filter(s => s.id !== id); delete opened[id]; delete personal.D.spaceCodes?.[id]; await switchSpace('perso'); persist(); } catch (e) { toast('⚠️ ' + e.message); } },
+  'delete-space': async () => { const m = curMeta(); if (prompt(`Suppression DÉFINITIVE de « ${m.name} » et de toutes ses données, pour tous les membres. Tapez le nom de l'espace pour confirmer :`) !== m.name) return; try { await Vault.deleteSpace(m.id); dropDigest(m.id); delete personal.D.alertSpaces?.[m.id]; spaceList = spaceList.filter(s => s.id !== m.id); delete opened[m.id]; delete personal.D.spaceCodes?.[m.id]; pending = null; clearTimeout(saveTimer); await switchSpace('perso'); persist(); toast('Espace supprimé'); } catch (e) { toast('⚠️ ' + e.message); } },
   export: async () => { const blob = new Blob([await Vault.exportRecord(curStore())], { type: 'application/json' }); download(blob, `compta-${active === 'perso' ? 'perso' : curMeta().name}-${todayStr()}.json`); },
   csv: () => {
     const rows = [['Date', 'Type', 'Libellé', 'Catégorie', 'Compte', 'Vers compte', 'Montant', 'Note']].concat([...D.transactions].sort((a, b) => a.date.localeCompare(b.date)).map(t => [t.date, { income: 'Revenu', expense: 'Dépense', transfer: 'Virement' }[t.type], t.label, t.category || '', acc(t.accountId)?.name || '', acc(t.toAccountId)?.name || '', (t.type === 'expense' ? -t.amount : t.amount).toString().replace('.', ','), t.note || '']));
@@ -931,9 +941,9 @@ const ACTIONS = {
     try { setSync('saving'); await flush(); await Vault.changePassword(personal.store, p, personal.D); pass = p; setSync('ok'); $('#s-pass').value = $('#s-pass2').value = ''; toast('🔐 Mot de passe changé'); } catch (e) { setSync('err'); toast(e.message); } },
   wipe: () => {
     if (!confirm(`Effacer TOUTES les données de ${active === 'perso' ? 'votre espace personnel' : `l'espace « ${curMeta().name} » (pour tous les membres)`} ? Action irréversible.`)) return;
-    const keep = { currency: D.currency, spaceCodes: D.spaceCodes };
+    const keep = { currency: D.currency, spaceCodes: D.spaceCodes, alertKey: D.alertKey, alertSpaces: D.alertSpaces };
     const fresh = isBiz() ? emptyBusiness(D.partners.map(p => p.name)) : emptyData();
-    D = Object.assign(fresh, keep); if (!D.spaceCodes) delete D.spaceCodes;
+    D = Object.assign(fresh, keep); ['spaceCodes', 'alertKey', 'alertSpaces'].forEach(k => D[k] === undefined && delete D[k]);
     (active === 'perso' ? personal : opened[active]).D = D; commit('Données effacées');
   },
   demo: () => { if ((D.accounts.length || D.transactions.length) && !confirm("Ajouter des données d'exemple à vos données actuelles ?")) return; loadDemo(); commit("✨ Données d'exemple ajoutées"); },
@@ -1052,6 +1062,7 @@ function accountForm(a) {
     onSave(v) { if (isNew) D.accounts.push({ id: uid(), ...v }); else Object.assign(a, v); commit(isNew ? '🏦 Compte créé' : 'Compte mis à jour'); },
     onDelete: isNew ? null : () => { const n = D.transactions.filter(t => t.accountId === a.id || t.toAccountId === a.id).length;
       if (n && !confirm(`Ce compte a ${n} opération(s) qui seront aussi supprimées. Continuer ?`)) return;
+      D.investments.forEach(i => { if (i.accountId === a.id) i.accountId = ''; }); // les placements restent, détachés du compte
       D.transactions = D.transactions.filter(t => t.accountId !== a.id && t.toAccountId !== a.id); D.accounts = D.accounts.filter(x => x.id !== a.id); commit('Compte supprimé'); },
   });
 }
