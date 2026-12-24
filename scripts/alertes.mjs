@@ -28,7 +28,8 @@ const sbHeaders = () => ({ apikey: SB_KEY, 'Content-Type': 'application/json', .
 async function sb(path, opts = {}) {
   const r = await fetch(`${SB_URL}/rest/v1/${path}`, { ...opts, headers: { ...sbHeaders(), ...(opts.headers || {}) } });
   if (!r.ok) throw new Error(`Supabase ${r.status} : ${(await r.text()).slice(0, 200)}`);
-  return r.status === 204 ? null : r.json();
+  const t = await r.text(); // un upsert (POST) répond 201 sans contenu
+  return t ? JSON.parse(t) : null;
 }
 async function open(box) {
   const raw = Uint8Array.from(Buffer.from(ALERT_KEY, 'base64'));
