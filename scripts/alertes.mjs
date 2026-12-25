@@ -100,6 +100,7 @@ async function main() {
     const fresh = all.filter(a => {
       if (MODE === 'test') return true;
       if (MODE === 'btc') return a.key.startsWith('btc:') && !mine[a.key];
+      if (weekday !== 1 && a.level !== 'danger') return false; // alertes groupées le lundi ; seules les urgences (découvert…) partent tout de suite
       const last = mine[a.key]; return !last || A.diffDays(today, last) >= A.repeatDays(a.key);
     });
     const parts = [];
